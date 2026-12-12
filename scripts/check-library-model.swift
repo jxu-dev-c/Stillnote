@@ -1,4 +1,4 @@
-// Exercises AppModel without opening an application window or using private meeting data.
+// Exercises AppModel without showing an application window or using private meeting data.
 import AVFoundation
 import Foundation
 import SwiftUI
@@ -151,8 +151,39 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(persistedCleanup.trimRecording == false)
         require(persistedCleanup.suppressNonSpeech == false)
         require(persistedCleanup.sensitivity == .aggressive)
+        try await checkPeopleLayout(model)
         await model.shutdown()
         print("PASS: metadata-only load, on-demand detail, background search, CLI edits to unopened meetings, revisions, rapid selection, edit refresh, eviction, deletion, missing detail, and deleting or discarding a recording")
+    }
+
+    /// A selected profile used to make the split view taller than the Settings window,
+    /// pushing both the sidebar and the editor offscreen even with only three people.
+    @MainActor static func checkPeopleLayout(_ model: AppModel) async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: 640),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: SettingsView().environment(model))
+        window.contentView = host
+        func splitView(in view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView { return split }
+            return view.subviews.lazy.compactMap { splitView(in: $0) }.first
+        }
+
+        for count in [3, 50] {
+            for index in model.speakerProfiles.count..<count {
+                try await model.saveSpeakerProfile(SpeakerProfile(name: "Person \(index)"))
+            }
+            model.settingsPage = .record
+            host.layoutSubtreeIfNeeded()
+            model.settingsPage = .people
+            host.layoutSubtreeIfNeeded()
+            // Let onAppear select the first profile and lay out its editor.
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+            guard let split = splitView(in: host) else { preconditionFailure("Missing Settings split view") }
+            require(split.fittingSize.height <= host.bounds.height)
+            require(host.bounds.contains(split.convert(split.bounds, to: host)))
+        }
     }
 
     /// One second of synthetic microphone audio, as an interrupted capture leaves it.
