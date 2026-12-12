@@ -221,15 +221,94 @@ import Testing
         #expect(stored.contextLinks == [ContextLink(url: "https://example.com/pr/130", title: "Updated PR #130")])
     }
 
+    @Test func silentOrEmptySystemAudioProducesNonfatalCaptureWarningWithoutBlockingSave() async throws {
+        let paths = try temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
+        let store = try Store(paths: paths)
+
+        // Case 1: system audio enabled, empty (header-only) system.wav
+        try writeSession(
+            id: "empty-system", paths: paths,
+            options: CaptureOptions(title: "Empty system", systemAudio: true),
+            systemTone: .empty
+        )
+        // Case 2: system audio enabled, zero-filled system.wav
+        try writeSession(
+            id: "silent-system", paths: paths,
+            options: CaptureOptions(title: "Silent system", systemAudio: true),
+            systemTone: .level(0)
+        )
+        // Case 3: system audio enabled, audible system.wav
+        try writeSession(
+            id: "audible-system", paths: paths,
+            options: CaptureOptions(title: "Audible system", systemAudio: true),
+            systemTone: .level(0.2)
+        )
+        // Case 4: microphone-only control (system audio disabled)
+        try writeSession(
+            id: "mic-only", paths: paths,
+            options: CaptureOptions(title: "Mic only", systemAudio: false),
+            systemTone: .missing
+        )
+        // Case 5: audible system audio earlier, then lost after route recovery failed
+        try writeSession(
+            id: "lost-mid-call", paths: paths,
+            options: CaptureOptions(title: "Lost mid-call", systemAudio: true),
+            systemTone: .level(0.2),
+            captureWarning: SystemAudioWarning.lostAfterRouteChangeMessage
+        )
+
+        let recorder = RecordingCoordinator(store: store, paths: paths)
+        var saved: [String: Meeting] = [:]
+        for _ in 0..<5 {
+            await recorder.recover()
+            let meeting = try await recorder.finish()
+            saved[meeting.id] = meeting
+        }
+
+        let empty = try #require(saved["empty-system"])
+        #expect(empty.status == .ready)
+        #expect(empty.captureWarning == SystemAudioWarning.savedSilenceMessage)
+
+        let silent = try #require(saved["silent-system"])
+        #expect(silent.status == .ready)
+        #expect(silent.captureWarning == SystemAudioWarning.savedSilenceMessage)
+
+        let audible = try #require(saved["audible-system"])
+        #expect(audible.status == .ready)
+        #expect(audible.captureWarning == nil)
+
+        let micOnly = try #require(saved["mic-only"])
+        #expect(micOnly.status == .ready)
+        #expect(micOnly.captureWarning == nil)
+
+        let lostMidCall = try #require(saved["lost-mid-call"])
+        #expect(lostMidCall.status == .ready)
+        #expect(lostMidCall.captureWarning == SystemAudioWarning.lostAfterRouteChangeMessage)
+
+        // Capture warning survives clearing `error` (as transcription does) and splitting.
+        let updated = try await store.update(empty.id) {
+            $0.error = nil
+            $0.duration = 2_500
+        }
+        #expect(updated.captureWarning == SystemAudioWarning.savedSilenceMessage)
+        let parts = try RecordingSplit.parts(updated)
+        #expect(parts.count == 3)
+        #expect(parts.allSatisfy { $0.captureWarning == SystemAudioWarning.savedSilenceMessage })
+    }
+
+    private enum SystemTrackFixture { case missing, empty, level(Float) }
+
     private func writeSession(
         id: String, paths: Paths, options: CaptureOptions = CaptureOptions(title: "Synthetic meeting"),
-        startedAt: String? = nil
+        startedAt: String? = nil, systemTone: SystemTrackFixture = .missing,
+        captureWarning: String? = nil
     ) throws {
         let directory = paths.recordingsDirectory.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let state = RecordingSessionState(
             id: id, status: .stopped, elapsed: 1, error: nil,
-            options: options, startedAt: startedAt
+            captureWarning: captureWarning, options: options, startedAt: startedAt
         )
         try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("session.json"))
         let writer = try PCMWriter(url: directory.appendingPathComponent("microphone.wav"))
@@ -238,5 +317,22 @@ import Testing
         buffer.floatChannelData![0].update(repeating: 0.25, count: Int(buffer.frameLength))
         _ = try writer.append(buffer, at: 0)
         try writer.close()
+
+        switch systemTone {
+        case .missing:
+            break
+        case .empty:
+            let systemWriter = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+            try systemWriter.close()
+        case .level(let amplitude):
+            let systemWriter = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+            let systemBuffer = try #require(
+                AVAudioPCMBuffer(pcmFormat: systemWriter.target, frameCapacity: UInt32(captureRate))
+            )
+            systemBuffer.frameLength = systemBuffer.frameCapacity
+            systemBuffer.floatChannelData![0].update(repeating: amplitude, count: Int(systemBuffer.frameLength))
+            _ = try systemWriter.append(systemBuffer, at: 0)
+            try systemWriter.close()
+        }
     }
 }

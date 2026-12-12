@@ -86,6 +86,30 @@ private func scratchDirectory() throws -> URL {
         // Calling stop() again after finalization has completed returns immediately.
         await session.stop()
     }
+
+    /// Stopping while an audio-route stream replacement is in flight must cancel and await that
+    /// replacement task before finalizing files and returning.
+    @Test func stopAwaitsInFlightStreamReconfigure() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = CaptureSession(
+            options: CaptureOptions(title: "Reconfigure Stop", systemAudio: true), directory: directory
+        )
+        let tracker = ReconfigureTracker()
+        try session.simulateInFlightReconfigureForTesting {
+            // Simulate a stream shutdown/restart that runs briefly even after cancellation.
+            try? await Task.sleep(for: .milliseconds(80))
+            await tracker.markFinished()
+        }
+
+        await session.stop()
+        #expect(await tracker.finished)
+    }
+}
+
+private actor ReconfigureTracker {
+    var finished = false
+    func markFinished() { finished = true }
 }
 
 @Suite struct AudioBufferTests {
@@ -191,6 +215,147 @@ private func scratchDirectory() throws -> URL {
         #expect(read.floatChannelData![0][11000] > 0.45)
         try writer.close()
     }
+
+    @Test func preservesLeftOnlyRightOnlyAndBalancedStereoSignals() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false
+        )!
+        for (name, left, right) in [("left", Float(0.6), Float(0)), ("right", Float(0), Float(0.6)), ("both", Float(0.6), Float(0.6))] {
+            let writer = try PCMWriter(url: directory.appendingPathComponent("\(name).wav"))
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+            buffer.frameLength = 1024
+            for index in 0..<1024 {
+                buffer.floatChannelData![0][index] = left
+                buffer.floatChannelData![1][index] = right
+            }
+            let levels = try writer.append(buffer, at: 0)
+            #expect(levels.0 > 0.25)
+            #expect(levels.1 > 0.25)
+            #expect(writer.maxPeak > 0.25)
+            #expect(writer.buffersWritten == 1)
+            try writer.close()
+        }
+    }
+
+    @Test func downmixesDiscreteMultichannelInputWithoutDroppingOuterChannels() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4)!
+        let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: layout
+        )
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+        buffer.frameLength = 1024
+        for channel in 0..<4 {
+            let value: Float = channel == 3 ? 0.8 : 0
+            buffer.floatChannelData![channel].update(repeating: value, count: 1024)
+        }
+        let writer = try PCMWriter(url: directory.appendingPathComponent("quad.wav"))
+        let levels = try writer.append(buffer, at: 0)
+        #expect(levels.1 > 0.15)
+        #expect(levels.0 > 0.15)
+        try writer.close()
+    }
+
+    /// Simulates Bluetooth A2DP (48 kHz stereo) -> HFP (16 kHz mono) -> A2DP -> wired/USB (44.1 kHz stereo)
+    /// format transitions within a single recording.
+    @Test func handlesMidStreamFormatTransitionsWithoutLosingSignal() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("transitions.wav")
+        let writer = try PCMWriter(url: url)
+
+        let steps: [(Double, AVAudioChannelCount, Double, Float)] = [
+            (48_000, 2, 0.0, 0.4),
+            (16_000, 1, 0.1, 0.5),
+            (48_000, 2, 0.2, 0.4),
+            (44_100, 2, 0.3, 0.35),
+        ]
+        for (rate, channels, offset, amplitude) in steps {
+            let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: channels, interleaved: false
+            )!
+            let count = AVAudioFrameCount(rate * 0.1)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+            buffer.frameLength = count
+            for ch in 0..<Int(channels) {
+                for i in 0..<Int(count) {
+                    buffer.floatChannelData![ch][i] = sin(Float(i) * 0.1) * amplitude
+                }
+            }
+            let levels = try writer.append(buffer, at: offset)
+            #expect(levels.1 > 0.25)
+        }
+        #expect(writer.buffersWritten == 4)
+        #expect(writer.frames >= Int64(captureRate * 35 / 100))
+        try writer.close()
+    }
+}
+
+@Suite struct CaptureTimestampMapperTests {
+    @Test func passesThroughHostAlignedTimestampsAndRejectsPreResumeBuffers() {
+        var timeline = CaptureTimeline(start: 1000)
+        var mapper = CaptureTimestampMapper()
+        #expect(mapper.seconds(for: 1001.5, hostNow: 1001.6, timeline: timeline) == 1.5)
+        timeline.pause(at: 1002)
+        #expect(mapper.seconds(for: 1002.1, hostNow: 1002.1, timeline: timeline) == nil)
+        timeline.resume(at: 1010)
+        // Stale pre-resume buffer arriving >2s later must still be rejected, never re-anchored.
+        #expect(mapper.seconds(for: 1001.9, hostNow: 1010.1, timeline: timeline) == nil)
+        #expect(mapper.seconds(for: 1010.5, hostNow: 1010.6, timeline: timeline) == 2.5)
+    }
+
+    @Test func anchorsNonHostZeroBasedClocksAndRejectsPreResumeBuffersAcrossPause() {
+        var timeline = CaptureTimeline(start: 50_000)
+        var mapper = CaptureTimestampMapper()
+        let first = mapper.seconds(for: 0.02, hostNow: 50_001.0, timeline: timeline)
+        let second = mapper.seconds(for: 0.52, hostNow: 50_001.5, timeline: timeline)
+        #expect(first != nil && abs(first! - 1.0) < 0.01)
+        #expect(second != nil && abs(second! - 1.5) < 0.01)
+
+        timeline.pause(at: 50_002.0)
+        #expect(mapper.seconds(for: 1.5, hostNow: 50_002.5, timeline: timeline) == nil)
+        timeline.resume(at: 50_010.0)
+        // Stale pre-resume non-host buffer (maps to 50_001.88 < 50_010.0) is rejected.
+        #expect(mapper.seconds(for: 0.9, hostNow: 50_010.2, timeline: timeline) == nil)
+        // Fresh post-resume non-host buffer (maps to 50_010.48 >= 50_010.0) is placed at 2.48s.
+        let resumed = mapper.seconds(for: 9.5, hostNow: 50_010.5, timeline: timeline)
+        #expect(resumed != nil && abs(resumed! - 2.48) < 0.05)
+
+        // Explicit reset (e.g. stream rebuilt on route change) re-anchors a new zero-based clock.
+        mapper.reset()
+        let rebuilt = mapper.seconds(for: 0.05, hostNow: 50_012.0, timeline: timeline)
+        #expect(rebuilt != nil && abs(rebuilt! - 4.0) < 0.01)
+    }
+}
+
+@Suite struct SystemAudioHealthTrackerTests {
+    @Test func disabledTrackerNeverWarns() {
+        var tracker = SystemAudioHealthTracker(enabled: false)
+        tracker.record(peak: 0)
+        #expect(tracker.status(elapsedActiveSeconds: 120) == .disabled)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 120) == nil)
+    }
+
+    @Test func warnsAfterGracePeriodForMissingOrSilentBuffersAndClearsOnAudibleSignal() {
+        var tracker = SystemAudioHealthTracker(enabled: true)
+        #expect(tracker.status(elapsedActiveSeconds: 5) == .listening)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 5) == nil)
+
+        #expect(tracker.status(elapsedActiveSeconds: 10) == .silent)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 10) == SystemAudioWarning.liveNoBuffersMessage)
+
+        tracker.record(peak: 0)
+        #expect(tracker.status(elapsedActiveSeconds: 12) == .silent)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 12) == SystemAudioWarning.liveSilentBuffersMessage)
+
+        // Low-volume remote speech (~-60 dBFS) clears the silence warning immediately.
+        tracker.record(peak: 0.001)
+        #expect(tracker.status(elapsedActiveSeconds: 12) == .active)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 12) == nil)
+    }
 }
 
 @Suite struct AudioMixerTests {
@@ -224,6 +389,67 @@ private func scratchDirectory() throws -> URL {
             try AudioMixer.mix(
                 sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
             )
+        }
+    }
+
+    @Test func mixWithReportDistinguishesEmptySilentLowVolumeAndAudibleSystemTracks() throws {
+        // Empty header-only system.wav
+        do {
+            let directory = try scratchDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
+            let emptySystem = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+            try emptySystem.close()
+
+            let report = try AudioMixer.mixWithReport(
+                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+            )
+            #expect(report.microphone?.isSilent == false)
+            #expect(report.system?.isEmpty == true)
+            #expect(report.system?.isSilent == true)
+        }
+
+        // Zero-filled system.wav
+        do {
+            let directory = try scratchDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
+            try write(tone: 0.0, frames: 48_000, to: directory.appendingPathComponent("system.wav"))
+
+            let report = try AudioMixer.mixWithReport(
+                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+            )
+            #expect(report.microphone?.isSilent == false)
+            #expect(report.system?.isEmpty == false)
+            #expect(report.system?.frames == 48_000)
+            #expect(report.system?.isSilent == true)
+        }
+
+        // Low-volume audible system.wav (~-54 dBFS)
+        do {
+            let directory = try scratchDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
+            try write(tone: 0.002, frames: 48_000, to: directory.appendingPathComponent("system.wav"))
+
+            let report = try AudioMixer.mixWithReport(
+                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+            )
+            #expect(report.system?.isSilent == false)
+            #expect((report.system?.peak ?? 0) >= 0.0015)
+        }
+
+        // Microphone-only session (no system.wav on disk)
+        do {
+            let directory = try scratchDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
+
+            let report = try AudioMixer.mixWithReport(
+                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+            )
+            #expect(report.microphone?.isSilent == false)
+            #expect(report.system == nil)
         }
     }
 

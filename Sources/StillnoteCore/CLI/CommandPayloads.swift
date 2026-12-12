@@ -200,23 +200,28 @@ public struct RecordPayload: Codable, Hashable, Sendable {
     public var sessionID: String?
     public var elapsed: Double?
     public var error: String?
+    public var warning: String?
     public var options: CaptureOptions?
     /// Set once a stop has saved the session as a meeting.
     public var meetingID: String?
     public var transcribing: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case recording, state, elapsed, error, options, transcribing
+        case recording, state, elapsed, error, warning, options, transcribing
         case sessionID = "session_id"
         case meetingID = "meeting_id"
     }
 
-    public init(session: RecordingSessionState?, meetingID: String? = nil, transcribing: Bool? = nil) {
+    public init(
+        session: RecordingSessionState?, meetingID: String? = nil, transcribing: Bool? = nil,
+        warning: String? = nil
+    ) {
         self.recording = session?.status.isActive ?? false
         self.state = session?.status.rawValue
         self.sessionID = session?.id
         self.elapsed = session?.elapsed
         self.error = session?.error
+        self.warning = warning
         self.options = session?.options
         self.meetingID = meetingID
         self.transcribing = transcribing

@@ -159,13 +159,27 @@ its own.
 
 ## Capture
 
-`CaptureSession` uses ScreenCaptureKit for the selected microphone, optional system audio,
-and opt-in screen video, all on one serial callback queue. Both audio sources are
-normalized to mono 48 kHz PCM and written to seekable WAVs whose headers are rewritten
-after every buffer, so audio survives a crash. A pause-adjusted host clock places every
-sample, so removed pauses stay aligned across sources and sparse gaps read as silence.
-Levels are reported every 200 ms. Capture stops if microphone callbacks cease for eight
-seconds or after 90 minutes of recorded time.
+`CaptureSession` captures the selected microphone through `AVCaptureSession` (`AVCaptureAudioDataOutput`)
+and captures optional system audio and opt-in screen video through `ScreenCaptureKit`, all on one
+serial callback queue. Keeping microphone capture outside `SCStream` prevents Bluetooth headset
+profile switches (A2DP ↔ HFP) from interfering with the system audio tap. System audio is requested
+as native stereo 48 kHz and normalized alongside the microphone to mono 48 kHz PCM (including
+even downmixing for discrete multichannel inputs) in seekable WAVs whose headers are rewritten after
+every buffer, so audio survives a crash. A Core Audio output-route monitor watches default output
+device and sample-rate/stream-configuration changes and rebinds `SCStream` across headphone and
+Bluetooth transitions. `CaptureTimestampMapper` places samples on the shared pause-adjusted host
+clock, rejecting pre-resume buffers while anchoring non-host device clocks instead of dropping them.
+Levels are reported every 200 ms. Capture stops if microphone callbacks cease for eight seconds or
+after 90 minutes of recorded time.
+
+System audio health is tracked independently whenever system audio is enabled: if no audible signal
+arrives after ten seconds of active capture, a live nonfatal warning is shown while recording. When
+saving (including recovered interrupted sessions), `AudioMixer.mixWithReport` inspects `system.wav`
+during the single-pass mix; if system audio was enabled but yielded no audible audio, the microphone
+recording is saved as `.ready` with `Meeting.capture_warning` set. Unlike `Meeting.error`,
+`capture_warning` survives transcription and recording splits so the user still sees a dismissible
+warning banner instead of silently discovering a missing remote track. See
+[Capture verification matrix](CAPTURE-VERIFICATION.md) for the device test matrix.
 
 Finishing trims silence before anything else reads the mix, because screen video takes its
 audio from that file and cutting afterwards would leave the two tracks a silence apart. The

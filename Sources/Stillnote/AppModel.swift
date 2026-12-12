@@ -493,6 +493,7 @@ final class AppModel {
     @discardableResult
     func stopRecording(summarize: Bool) async -> Meeting? {
         guard isReady, recorder.session != nil, let meeting = await finishRecording() else { return nil }
+        if let warning = meeting.captureWarning { alertMessage = warning }
         if summarize { await processRecording(meeting) }
         return meeting
     }
@@ -600,6 +601,10 @@ final class AppModel {
 
     func removeRecordingContextLink(_ url: String) {
         _ = recorder.removeContextLink(url)
+    }
+
+    func dismissCaptureWarning(_ id: String) async {
+        await edit(id) { $0.captureWarning = nil }
     }
 
     // MARK: - Transcription

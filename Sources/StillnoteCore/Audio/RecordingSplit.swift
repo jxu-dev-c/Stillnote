@@ -31,6 +31,7 @@ public enum RecordingSplit {
                 source: meeting.source
             )
             part.createdAt = meeting.createdAt
+            part.captureWarning = meeting.captureWarning
             part.notes = meeting.notes
             part.contextLinks = meeting.contextLinks
             part.speakers = meeting.speakers
