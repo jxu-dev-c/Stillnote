@@ -52,7 +52,15 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
             m.segments = [Segment(id: "1", start: 0, end: 1, speaker: "s", text: "Transcript \(id)")]
             try await store.insert(m)
         }
+        // A notch, an unknown model, or a second display must not put a clock in the menu bar.
+        for mac in ["Mac17,10", "Mac17,11", "Mac17,12", "Mac17,13"] {
+            require(RecordingIsland.supportsTimer(model: mac, singleBuiltInDisplay: true))
+            require(!RecordingIsland.supportsTimer(model: mac, singleBuiltInDisplay: false))
+        }
+        require(!RecordingIsland.supportsTimer(model: "Mac17,9", singleBuiltInDisplay: true))
+        require(!RecordingIsland.supportsTimer(model: "", singleBuiltInDisplay: true))
         let model = AppModel()
+        require(model.recordingMenuStatus == nil)
         await model.load()
         FileHandle.standardError.write(Data("startup: \(model.startupError ?? "ready")\n".utf8))
         require(model.isReady && model.meetings.count == 2)
@@ -104,6 +112,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         try writeSession("deleted", paths: paths)
         await model.recorder.recover()
         require(model.canDeleteRecording)
+        require(model.recordingMenuStatus == .stopped)
         let deleted = await model.deleteRecording()
         require(deleted?.id == "deleted" && model.recorder.session == nil)
         require(model.libraryItem("deleted") == nil)
@@ -118,6 +127,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.recorder.session?.id == "discarded")
         await model.discardRecording("discarded")
         require(model.recorder.session == nil && !model.canDeleteRecording)
+        require(model.recordingMenuStatus == nil)
         require(model.libraryItem("discarded") == nil)
         require(!model.recentlyDeleted.contains { $0.id == "discarded" })
         require(!FileManager.default.fileExists(

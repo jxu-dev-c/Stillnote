@@ -252,7 +252,7 @@ struct RecordingPage: View {
                 } else {
                     Circle().fill(DS.text3).frame(width: 7, height: 7)
                 }
-                RecordingClock(style: .compact)
+                RecordingTimer(compact: true)
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(DS.text2)
@@ -299,18 +299,24 @@ extension View {
     }
 }
 
-/// 64-point minutes and seconds with the hundredths dimmed.
+/// The live counter and its compact version in the recording dock.
 private struct RecordingTimer: View {
     @Environment(AppModel.self) private var model
 
+    var compact = false
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+        TimelineView(.animation(minimumInterval: compact ? 1 : 1.0 / 30)) { context in
             let seconds = model.recorder.liveElapsed(at: context.date)
             let whole = Int(seconds)
             let clock = whole >= 3600
                 ? String(format: "%d:%02d:%02d", whole / 3600, whole % 3600 / 60, whole % 60)
                 : String(format: "%02d:%02d", whole / 60, whole % 60)
-            BigFigure(value: clock, suffix: String(format: ".%02d", Int((seconds - Double(whole)) * 100)))
+            if compact {
+                Text(clock).monospacedDigit()
+            } else {
+                BigFigure(value: clock, suffix: String(format: ".%02d", Int((seconds - Double(whole)) * 100)))
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Recording time")

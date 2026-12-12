@@ -6,7 +6,15 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 configuration="${1:-release}"
-swift build -c "$configuration" --product Stillnote
+# Older SDKs include ActivityKit declarations marked unavailable on macOS.
+sdk="$(xcrun --sdk macosx --show-sdk-version)"
+if awk -F. '{exit !($1 > 27 || ($1 == 27 && $2 >= 3))}' <<< "$sdk"; then
+  live_activities=1
+  swift build -c "$configuration" --product Stillnote -Xswiftc -DSTILLNOTE_LIVE_ACTIVITIES
+else
+  live_activities=0
+  swift build -c "$configuration" --product Stillnote
+fi
 swift build -c "$configuration" --product StillnoteSpeechWorker
 swift build -c "$configuration" --product StillnoteCLI
 ./scripts/build-metal.sh "$configuration"
@@ -43,6 +51,20 @@ done < <(find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'COPYING*'
 # Releases set STILLNOTE_SIGNING_IDENTITY (see scripts/lib/signing.sh) so macOS retains capture
 # grants across upgrades. The default stays ad-hoc for local development without a certificate.
 source scripts/lib/signing.sh
+if [[ "$live_activities" == 1 ]]; then
+  widget="$contents/PlugIns/RecordingWidget.appex"
+  mkdir -p "$widget/Contents/MacOS"
+  cp Widget/Info.plist "$widget/Contents/Info.plist"
+  for key in CFBundleVersion CFBundleShortVersionString; do
+    value="$(plutil -extract "$key" raw "$contents/Info.plist")"
+    plutil -insert "$key" -string "$value" "$widget/Contents/Info.plist"
+  done
+  plutil -insert NSSupportsLiveActivities -bool YES "$contents/Info.plist"
+  xcrun --sdk macosx swiftc -target arm64-apple-macosx27.3 -application-extension -parse-as-library \
+    -O -DSTILLNOTE_LIVE_ACTIVITIES Sources/Stillnote/RecordingActivityAttributes.swift \
+    Widget/RecordingWidget.swift -o "$widget/Contents/MacOS/RecordingWidget"
+  sign_code "$widget" --entitlements Widget/RecordingWidget.entitlements
+fi
 sign_code "$contents/MacOS/StillnoteSpeechWorker"
 sign_code "$contents/Helpers/stillnote"
 sign_code "$app" --identifier "$STILLNOTE_BUNDLE_ID"

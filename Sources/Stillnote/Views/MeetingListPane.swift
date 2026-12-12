@@ -881,11 +881,6 @@ struct NewMeetingButton: View {
                 Text(recording ? "Recording" : "New Meeting")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(DS.text)
-                if recording {
-                    RecordingClock(style: .compact)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.text2)
-                }
             }
             .padding(.leading, 16)
             .padding(.trailing, 20)
@@ -902,27 +897,5 @@ struct NewMeetingButton: View {
                 .disabled(recording)
             Button("Import Audio…") { sheet = .importAudio }
         }
-    }
-}
-
-/// The recording's elapsed time, updated continuously while it records.
-struct RecordingClock: View {
-    enum Style { case compact, hundredths }
-    @Environment(AppModel.self) private var model
-    let style: Style
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: style == .compact ? 1 : 1.0 / 30)) { context in
-            Text(text(now: context.date)).monospacedDigit()
-        }
-    }
-
-    private func text(now: Date) -> String {
-        let seconds = model.recorder.liveElapsed(at: now)
-        let whole = Int(seconds)
-        let clock = whole >= 3600
-            ? String(format: "%d:%02d:%02d", whole / 3600, whole % 3600 / 60, whole % 60)
-            : String(format: "%02d:%02d", whole / 60, whole % 60)
-        return clock
     }
 }

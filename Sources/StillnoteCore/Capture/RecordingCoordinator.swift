@@ -69,7 +69,13 @@ public enum RecordingError: LocalizedError {
 @MainActor
 @Observable
 public final class RecordingCoordinator {
-    public private(set) var session: RecordingSessionState?
+    public private(set) var session: RecordingSessionState? {
+        didSet {
+            if session?.status != oldValue?.status { status = session?.status }
+        }
+    }
+    /// Observe transitions without invalidating menus for every meter or elapsed-time update.
+    public private(set) var status: CaptureState?
     public private(set) var microphoneLevel: CaptureLevel?
     public private(set) var systemLevel: CaptureLevel?
     public private(set) var systemAudioWarning: String?
@@ -296,8 +302,11 @@ public final class RecordingCoordinator {
         await stopCapture()
         let directory = paths.recordingsDirectory.appendingPathComponent(state.id, isDirectory: true)
         let mixed = directory.appendingPathComponent("mixed.wav")
-        try? FileManager.default.removeItem(at: mixed)
-        let mix = try AudioMixer.mixWithReport(sessionDirectory: directory, to: mixed)
+        // Mixing reads and processes every sample. Keep the UI responsive throughout long saves.
+        let mix = try await Task.detached {
+            try? FileManager.default.removeItem(at: mixed)
+            return try AudioMixer.mixWithReport(sessionDirectory: directory, to: mixed)
+        }.value
         var duration = mix.duration
         let captureWarning = state.options.systemAudio && !mix.hasSystemAudio
             ? SystemAudioHealthTracker.savedSilenceMessage : nil

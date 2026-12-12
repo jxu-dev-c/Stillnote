@@ -191,11 +191,7 @@ struct MeetingDetailView: View {
             .padding(.top, 6)
             .frame(minHeight: 22)
             if !meeting.segments.isEmpty {
-                VoicePortraits(
-                    meeting: meeting, current: meeting.segments.indices.contains(lyrics.focus) ? meeting.segments[lyrics.focus].speaker : nil,
-                    picker: $picker,
-                    enabled: !busy
-                )
+                VoicePortraits(meeting: meeting, picker: $picker, enabled: !busy)
                 // The portraits' 40-point hit areas start 4 points outside each circle.
                 .padding(.leading, -4)
                 .padding(.top, 6)
@@ -590,7 +586,6 @@ struct StatusPill: View {
 /// One portrait per voice. Choosing one opens Assign Speaker for every line in that voice.
 private struct VoicePortraits: View {
     let meeting: Meeting
-    let current: String?
     @Binding var picker: PickerTarget?
     let enabled: Bool
 
@@ -613,11 +608,6 @@ private struct VoicePortraits: View {
                         }
                         .frame(width: 40, height: 40)
                         .hoverFill(Circle())
-                        .overlay(alignment: .bottom) {
-                            if current == id {
-                                Capsule().fill(DS.accent).frame(width: 14, height: 3).offset(y: 3)
-                            }
-                        }
                 }
                 .buttonStyle(.plain)
                 .disabled(!enabled)

@@ -51,13 +51,16 @@ struct SettingsView: View {
 
     static let width: CGFloat = 980
     /// The height below the unified toolbar's inset, making the window 640 points tall in all.
-    /// The rail and title draw up into that inset.
     static let height: CGFloat = 574
 
     var body: some View {
         @Bindable var model = model
-        HStack(spacing: 0) {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             SettingsRail(page: $model.settingsPage)
+                .frame(minWidth: SidebarStyle.width)
+                .navigationSplitViewColumnWidth(SidebarStyle.width)
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.settingsPage.title)
                     .font(.system(size: 22, weight: .bold))
@@ -68,15 +71,17 @@ struct SettingsView: View {
                     .padding(.top, 22)
                     .padding(.bottom, 14)
                 page
+                    // Keep scrolling content and its hit targets below the fixed title.
+                    .clipped()
+                    .contentShape(.rect)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .ignoresSafeArea(.container, edges: .top)
         }
+        .navigationSplitViewStyle(.balanced)
         .frame(width: Self.width)
-        // An ideal height sizes the window; filling the proposal lets the view reach up under the
-        // title bar once the safe area is ignored, rather than leaving that height empty below.
         .frame(minHeight: Self.height, idealHeight: Self.height, maxHeight: .infinity)
         .foregroundStyle(DS.text)
-        .ignoresSafeArea(.container, edges: .top)
         .background { WindowBackdrop().ignoresSafeArea() }
         .background { SettingsWindowChrome() }
         .navigationTitle(model.settingsPage.title)
@@ -133,55 +138,36 @@ private struct SettingsWindowChrome: NSViewRepresentable {
     }
 }
 
-/// The glass rail: window controls at the top, then the pages with their colored tiles.
 private struct SettingsRail: View {
     @Binding var page: SettingsPage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // Room for the window's close, minimize, and zoom buttons.
-            Color.clear.frame(height: 48)
             ForEach(SettingsPage.lifecycle) { row($0) }
             Color.clear.frame(height: 12)
             ForEach(SettingsPage.more) { row($0) }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
-        .frame(width: 220)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .designGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .padding(8)
+        .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Settings sections")
     }
 
     private func row(_ item: SettingsPage) -> some View {
-        let selected = page == item
-        return Button { page = item } label: {
-            HStack(spacing: 9) {
-                Icon(item.icon, size: 13, lineWidth: 2.2)
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        LinearGradient(colors: item.tile, startPoint: .top, endPoint: .bottom),
-                        in: .rect(cornerRadius: 6, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(.white.opacity(0.4), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
-                Text(item.title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(selected ? Color.white : DS.text)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 34)
-            .background(selected ? DS.selection : .clear, in: .rect(cornerRadius: 10, style: .continuous))
-            .hoverFill(.rect(cornerRadius: 10, style: .continuous), color: DS.settingsHover)
+        SidebarRow(title: item.title, count: nil, selected: page == item, action: { page = item }) {
+            Icon(item.icon, size: 13, lineWidth: 2.2)
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(
+                    LinearGradient(colors: item.tile, startPoint: .top, endPoint: .bottom),
+                    in: .rect(cornerRadius: 6, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(.white.opacity(0.4), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
