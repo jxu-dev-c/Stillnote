@@ -385,8 +385,17 @@ window in scene storage. Recordings with screen video open AVKit's `VideoPlayer`
 shares the dock's player. Settings live in the
 standard Settings scene. The main window is a single `Window` scene; a `MenuBarExtra` starts a
 recording with the saved transcription defaults, stops it with the same two actions as the
-recording page, shows the elapsed time while capturing,
-and opens the window or Settings, which keeps the app running after the window closes. Notes autosave after a 700 ms pause, with an unsaved draft kept in
+recording page, and opens the window or Settings. The icon and menu track changes of state only,
+so timer ticks cannot replace rows during menu tracking. Audio mixing runs off the main actor
+while the recording is saved. The app stays running after the window closes.
+
+The recording page displays elapsed time. With a macOS 27.3+ SDK, `build-app.sh` also embeds
+a WidgetKit extension for the native Dynamic Island. On macOS 27.3+ the app requests an
+ActivityKit timer only for a known PROLED XDR MacBook Pro with just its built-in display in use.
+Other displays can route compact Live Activities to the menu bar. The widget receives only
+start and pause dates, and the system runs the timer between recording transitions.
+
+Notes autosave after a 700 ms pause, with an unsaved draft kept in
 `UserDefaults` until it matches what was saved.
 
 ### Meeting reminders

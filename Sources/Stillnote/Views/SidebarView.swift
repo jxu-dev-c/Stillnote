@@ -63,6 +63,7 @@ enum SidebarStyle {
     static let menuShadow = Color(light: .rgba(40, 50, 90, 0.22), dark: .rgba(0, 0, 0, 0.5))
     static let menuHighlight = Color(light: .rgba(255, 255, 255, 0), dark: .rgba(255, 255, 255, 0.1))
 
+    static let width: CGFloat = 236
     static let rowHeight: CGFloat = 34
     static let rowRadius: CGFloat = 12
     static let iconSize: CGFloat = 19
@@ -253,7 +254,7 @@ struct SidebarView: View {
         .onChange(of: menuOpen) { _, open in open ? installMenuMonitor() : removeMenuMonitor() }
         .onChange(of: destination) { _, _ in menuOpen = false }
         .onDisappear { removeMenuMonitor() }
-        .navigationSplitViewColumnWidth(236)
+        .navigationSplitViewColumnWidth(SidebarStyle.width)
         .alert(namingTitle, isPresented: isNaming) {
             TextField("Name", text: $draftName)
             Button("Cancel", role: .cancel) {}
@@ -518,7 +519,7 @@ private struct SidebarRowLabel<Icon: View>: View {
     }
 }
 
-private struct SidebarRow<Icon: View>: View {
+struct SidebarRow<Icon: View>: View {
     let title: String
     let count: Int?
     var countWeight: Font.Weight = .regular

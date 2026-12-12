@@ -50,6 +50,13 @@ struct StillnoteApp: App {
             MenuBarLabel()
                 .environment(model)
         }
+        #if STILLNOTE_LIVE_ACTIVITIES
+        .onChange(of: model.recordingMenuStatus, initial: true) {
+            if #available(macOS 27.3, *) {
+                RecordingActivityController.shared.sync(model)
+            }
+        }
+        #endif
 
         Settings {
             Group {
