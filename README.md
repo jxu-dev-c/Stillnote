@@ -54,6 +54,10 @@ In **Settings**, download the speech model once (about 1.3 GB). Grant microphone
 and screen/system audio permissions when prompted. For AI summaries, install and
 sign in to the Codex or Claude Code CLI, then select it in Settings.
 
+New meetings record your microphone and audio from other apps by default, including
+remote voices on headphones and notification sounds. Change the default in **Settings → Record**
+or press **⌘R** to choose microphone only for one recording. Screen video stays off by default.
+
 New recordings are titled `Meeting · <date>`, and imports with a blank **Title** use their
 filename. Click **Name Meeting** beside the title to have the summary provider suggest one from
 the meeting's summary, or its transcript when there is no summary. **Stop, Transcribe &

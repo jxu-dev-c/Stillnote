@@ -467,8 +467,11 @@ final class AppModel {
 
     var isRecording: Bool { isReady && recorder.session != nil }
 
-    /// Starts a recording with the saved transcription defaults, the default microphone, no system
-    /// audio, and no screen video: the one-click path the menu bar offers.
+    var quickRecordingSources: String {
+        settings.includeSystemAudio ? "Microphone and system audio" : "Microphone only"
+    }
+
+    /// One-click recordings use the saved audio and transcription defaults, with video off.
     @discardableResult
     func startQuickRecording() async -> Bool {
         guard isReady, recorder.session == nil else { return false }
@@ -477,7 +480,7 @@ final class AppModel {
                 title: CaptureOptions.defaultTitle(),
                 language: try Validation.language(settings.transcription.language),
                 speakerCount: try Validation.speakerCount(settings.transcription.speakerCount),
-                automaticTitle: true
+                systemAudio: settings.includeSystemAudio, automaticTitle: true
             )
             try await recorder.start(options: options)
             return true

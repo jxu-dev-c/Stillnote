@@ -3,85 +3,28 @@ import Foundation
 
 public let captureRate = 48_000
 
-public enum SystemAudioStatus: String, Codable, Hashable, Sendable {
-    case disabled
-    case listening
-    case active
-    case silent
-}
-
-/// Shared thresholds and user-facing messages for independent system-audio silence detection.
-public enum SystemAudioWarning {
-    /// Peak amplitude (~-72 dBFS) below which a track is treated as digital silence.
-    public static let silenceThresholdPeak: Double = 2.5e-4
-    /// Seconds of active recording before surfacing a live warning that system audio is silent.
-    public static let liveSilenceGraceSeconds: Double = 10
-
-    public static let savedSilenceMessage =
+/// Use recording time so pauses never count toward the silence window. A notification
+/// sound early in the meeting must not hide a later loss of remote audio.
+struct SystemAudioHealthTracker {
+    static let silenceThreshold = 2.5e-4  // about -72 dBFS
+    static let savedSilenceMessage =
         "No system audio was detected. Your microphone recording was saved. "
-            + "Check your audio output and recording permissions."
+        + "Check your audio output and recording permissions."
 
-    public static let lostAfterRouteChangeMessage =
-        "System audio capture stopped after an audio output change. Your microphone recording was saved."
+    private var lastBuffer = 0.0
+    private var lastAudible = 0.0
 
-    public static let headphoneStartFailedMessage =
-        "Headphones were detected, but system audio could not start. "
-            + "Allow Stillnote in System Settings → Privacy & Security → Screen & System Audio Recording "
-            + "to capture remote audio on headphones."
-
-    public static let liveNoBuffersMessage =
-        "No system audio signal received yet. Check your audio output device and "
-            + "Screen & System Audio Recording permission."
-
-    public static let liveSilentBuffersMessage =
-        "System audio is silent so far. If remote participants are speaking, check your audio output device."
-}
-
-/// Tracks whether an enabled system-audio stream is delivering audible samples.
-public struct SystemAudioHealthTracker: Equatable, Sendable {
-    public private(set) var enabled: Bool
-    public private(set) var buffersReceived: Int = 0
-    public private(set) var maxPeak: Double = 0
-    public private(set) var hasAudibleAudio = false
-
-    public init(enabled: Bool) {
-        self.enabled = enabled
+    mutating func record(peak: Double, at elapsed: Double) {
+        lastBuffer = elapsed
+        if peak.isFinite, peak >= Self.silenceThreshold { lastAudible = elapsed }
     }
 
-    public mutating func setEnabled(_ enabled: Bool) {
-        self.enabled = enabled
-    }
-
-    public mutating func record(peak: Double) {
-        guard enabled else { return }
-        buffersReceived += 1
-        let value = peak.isFinite ? abs(peak) : 0
-        maxPeak = max(maxPeak, value)
-        if value >= SystemAudioWarning.silenceThresholdPeak {
-            hasAudibleAudio = true
+    func liveWarning(at elapsed: Double) -> String? {
+        guard elapsed - lastAudible >= 10 else { return nil }
+        if elapsed - lastBuffer >= 10 {
+            return "No system audio signal received for 10 seconds. Check your output and recording permissions."
         }
-    }
-
-    public func status(
-        elapsedActiveSeconds: Double,
-        graceSeconds: Double = SystemAudioWarning.liveSilenceGraceSeconds
-    ) -> SystemAudioStatus {
-        guard enabled else { return .disabled }
-        if hasAudibleAudio { return .active }
-        if elapsedActiveSeconds >= graceSeconds { return .silent }
-        return .listening
-    }
-
-    public func liveWarning(
-        elapsedActiveSeconds: Double,
-        graceSeconds: Double = SystemAudioWarning.liveSilenceGraceSeconds
-    ) -> String? {
-        guard status(elapsedActiveSeconds: elapsedActiveSeconds, graceSeconds: graceSeconds) == .silent else {
-            return nil
-        }
-        return buffersReceived == 0
-            ? SystemAudioWarning.liveNoBuffersMessage
-            : SystemAudioWarning.liveSilentBuffersMessage
+        return "System audio has been quiet for 10 seconds. If someone is speaking, check your audio output."
     }
 }
 
@@ -97,50 +40,6 @@ public struct CaptureTimeline {
     }
     public func seconds(at time: Double) -> Double { max(0, (pausedAt ?? time) - start - pausedDuration) }
     public func accepts(_ time: Double) -> Bool { pausedAt == nil && time.isFinite && time >= (resumedAt ?? start) }
-}
-
-/// Maps incoming sample buffer timestamps onto the shared host-clock `CaptureTimeline`.
-/// Clock identity (host clock vs. an offset device clock) is established once per stream and
-/// preserved across pause/resume so stale pre-resume buffers are rejected even if they arrive
-/// late. Call `reset()` only when an underlying stream is rebuilt (such as on an output switch).
-public struct CaptureTimestampMapper: Sendable {
-    public static let hostAlignmentTolerance: Double = 2.0
-
-    private enum ClockMode: Sendable {
-        case undetermined
-        case host
-        case offset(Double)
-    }
-
-    private var mode: ClockMode = .undetermined
-
-    public init() {}
-
-    public mutating func reset() {
-        mode = .undetermined
-    }
-
-    public mutating func seconds(for pts: Double, hostNow: Double, timeline: CaptureTimeline) -> Double? {
-        guard timeline.pausedAt == nil, pts.isFinite, hostNow.isFinite else { return nil }
-        let hostTime: Double
-        switch mode {
-        case .undetermined:
-            if abs(pts - hostNow) <= Self.hostAlignmentTolerance {
-                mode = .host
-                hostTime = pts
-            } else {
-                let offset = hostNow - pts
-                mode = .offset(offset)
-                hostTime = hostNow
-            }
-        case .host:
-            hostTime = pts
-        case .offset(let offset):
-            hostTime = pts + offset
-        }
-        guard timeline.accepts(hostTime) else { return nil }
-        return timeline.seconds(at: hostTime)
-    }
 }
 
 /// ScreenCaptureKit may send transitional buffers without a usable audio format.
@@ -174,10 +73,7 @@ public func audioPCMBuffer(from sample: CMSampleBuffer) throws -> AVAudioPCMBuff
 public final class PCMWriter {
     let file: FileHandle
     public private(set) var frames: Int64 = 0
-    public private(set) var buffersWritten: Int = 0
-    public private(set) var maxPeak: Double = 0
     var converter: AVAudioConverter?
-    private var unpackConverter: AVAudioConverter?
     let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(captureRate), channels: 1, interleaved: false)!
     public init(url: URL) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
@@ -195,101 +91,46 @@ public final class PCMWriter {
         number(UInt16(2)); number(UInt16(16)); data.append(Data("data".utf8)); number(size)
         try file.seek(toOffset: 0); try file.write(contentsOf: data)
     }
-
-    /// Mixes stereo and multichannel input (>1 channel) into mono at the source sample rate so
-    /// channels past index 0 are never discarded by `AVAudioConverter`'s default channel map.
-    private func normalizeToMono(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
-        let channels = Int(buffer.format.channelCount)
-        guard channels > 1 else { return buffer }
-        let floatBuffer: AVAudioPCMBuffer
-        if buffer.format.commonFormat == .pcmFormatFloat32 && !buffer.format.isInterleaved {
-            floatBuffer = buffer
-        } else {
-            let unpackedFormat: AVAudioFormat
+    public func append(_ buffer: AVAudioPCMBuffer, at seconds: Double) throws -> (Double, Double) {
+        if converter?.inputFormat != buffer.format {
+            // Preserve the channel layout during resampling. Direct conversion to mono
+            // can discard speech carried only on the right or another discrete channel.
+            let format: AVAudioFormat
             if let layout = buffer.format.channelLayout {
-                unpackedFormat = AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate,
-                    interleaved: false, channelLayout: layout
-                )
-            } else if channels > 2 {
-                let layout = AVAudioChannelLayout(
-                    layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
-                )!
-                unpackedFormat = AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate,
-                    interleaved: false, channelLayout: layout
-                )
+                format = AVAudioFormat(standardFormatWithSampleRate: target.sampleRate, channelLayout: layout)
+            } else if let standard = AVAudioFormat(
+                standardFormatWithSampleRate: target.sampleRate, channels: buffer.format.channelCount
+            ) {
+                format = standard
             } else {
-                guard let standard = AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate,
-                    channels: AVAudioChannelCount(channels), interleaved: false
-                ) else {
-                    throw CaptureError.message("The captured audio format is unsupported.")
-                }
-                unpackedFormat = standard
-            }
-            if unpackConverter?.inputFormat != buffer.format || unpackConverter?.outputFormat != unpackedFormat {
-                unpackConverter = AVAudioConverter(from: buffer.format, to: unpackedFormat)
-            }
-            guard let unpackConverter,
-                  let unpacked = AVAudioPCMBuffer(pcmFormat: unpackedFormat, frameCapacity: buffer.frameLength)
-            else {
                 throw CaptureError.message("The captured audio format is unsupported.")
             }
-            var supplied = false
-            var error: NSError?
-            let result = unpackConverter.convert(to: unpacked, error: &error) { _, status in
-                if supplied { status.pointee = .noDataNow; return nil }
-                supplied = true; status.pointee = .haveData; return buffer
-            }
-            guard result != .error else { throw error ?? CaptureError.message("Audio conversion failed.") as NSError }
-            floatBuffer = unpacked
-        }
-        guard let monoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: floatBuffer.format.sampleRate, channels: 1, interleaved: false
-        ), let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: floatBuffer.frameLength),
-              let source = floatBuffer.floatChannelData,
-              let destination = mono.floatChannelData?[0]
-        else {
-            throw CaptureError.message("The captured audio format is unsupported.")
-        }
-        let count = Int(floatBuffer.frameLength)
-        mono.frameLength = floatBuffer.frameLength
-        let scale = Float(1) / Float(channels)
-        for index in 0..<count {
-            var sum: Float = 0
-            for channel in 0..<channels {
-                let sample = source[channel][index]
-                if sample.isFinite { sum += sample }
-            }
-            destination[index] = sum * scale
-        }
-        return mono
-    }
-
-    public func append(_ buffer: AVAudioPCMBuffer, at seconds: Double) throws -> (Double, Double) {
-        let source = try normalizeToMono(buffer)
-        if converter?.inputFormat != source.format {
-            converter = AVAudioConverter(from: source.format, to: target)
+            converter = AVAudioConverter(from: buffer.format, to: format)
         }
         guard let converter else { throw CaptureError.message("The captured audio format is unsupported.") }
-        let capacity = AVAudioFrameCount(
-            max(64, ceil(Double(source.frameLength) * target.sampleRate / source.format.sampleRate) + 64)
-        )
-        let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity)!
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 64)
+        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
+            throw CaptureError.message("Could not allocate the audio conversion buffer.")
+        }
         var supplied = false
         var error: NSError?
         let result = converter.convert(to: output, error: &error) { _, status in
             if supplied { status.pointee = .noDataNow; return nil }
-            supplied = true; status.pointee = .haveData; return source
+            supplied = true; status.pointee = .haveData; return buffer
         }
         guard result != .error else { throw error ?? CaptureError.message("Audio conversion failed.") as NSError }
         let count = Int(output.frameLength)
-        guard count > 0, let samples = output.floatChannelData?[0] else { return (0, 0) }
+        guard count > 0, let samples = output.floatChannelData else { return (0, 0) }
+        let channels = Int(output.format.channelCount)
         var energy: Double = 0; var peak: Double = 0
         var pcm = [Int16](repeating: 0, count: count)
         for index in 0..<count {
-            let value = samples[index].isFinite ? Double(samples[index]) : 0
+            var sum = 0.0
+            for channel in 0..<channels {
+                let sample = samples[channel][index]
+                if sample.isFinite { sum += Double(sample) }
+            }
+            let value = sum / Double(channels)
             energy += value * value; peak = max(peak, abs(value))
             pcm[index] = Int16(max(-1, min(1, value)) * 32767).littleEndian
         }
@@ -299,11 +140,7 @@ public final class PCMWriter {
         try file.seek(toOffset: UInt64(44 + position * 2))
         try pcm.withUnsafeBytes { try file.write(contentsOf: Data($0)) }
         frames = max(frames, position + Int64(count)); try header()
-        let rms = min(1, sqrt(energy / Double(count)))
-        let clampedPeak = min(1, peak)
-        buffersWritten += 1
-        maxPeak = max(maxPeak, clampedPeak)
-        return (rms, clampedPeak)
+        return (min(1, sqrt(energy / Double(count))), min(1, peak))
     }
     public func close() throws { try header(); try file.synchronize(); try file.close() }
 }

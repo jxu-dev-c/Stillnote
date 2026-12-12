@@ -17,7 +17,18 @@ struct RecordSettingsPage: View {
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("When a meeting starts")
-                SettingsCaption("Stillnote sees only which app is using the microphone, never its audio, and nothing leaves your Mac.")
+                SettingsCaption("Meeting detection checks which app is using the microphone. Audio capture begins only when you start recording.")
+            }
+        }
+
+        SettingsSection("Recording audio") {
+            SettingsCard {
+                SettingsRow(
+                    "Include system audio by default",
+                    caption: "Record sound from other apps along with your microphone. Keep this on to capture remote voices through headphones. Use ⌘R to change it for one recording."
+                ) {
+                    SettingsSwitch("Include system audio by default", isOn: model.setting(\.includeSystemAudio))
+                }
             }
         }
 

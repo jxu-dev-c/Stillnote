@@ -45,6 +45,7 @@ struct MenuBarMenu: View {
         } else if let session = model.recorder.session {
             active(session)
         } else {
+            Text(model.quickRecordingSources)
             Button("Start Recording") { Task { await start() } }
                 .disabled(!model.capabilities.available)
             if !model.capabilities.available, let reason = model.capabilities.reason {
@@ -71,6 +72,9 @@ struct MenuBarMenu: View {
     @ViewBuilder
     private func active(_ session: RecordingSessionState) -> some View {
         Text("\(status(session)) · \(Formatting.duration(session.elapsed))")
+        if session.status == .recording, let warning = model.recorder.systemAudioWarning {
+            Text("⚠︎ " + warning)
+        }
         switch session.status {
         case .recording:
             Button("Pause Recording") { model.recorder.pause() }

@@ -226,100 +226,49 @@ import Testing
         defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
         let store = try Store(paths: paths)
 
-        // Case 1: system audio enabled, empty (header-only) system.wav
-        try writeSession(
-            id: "empty-system", paths: paths,
-            options: CaptureOptions(title: "Empty system", systemAudio: true),
-            systemTone: .empty
-        )
-        // Case 2: system audio enabled, zero-filled system.wav
-        try writeSession(
-            id: "silent-system", paths: paths,
-            options: CaptureOptions(title: "Silent system", systemAudio: true),
-            systemTone: .level(0)
-        )
-        // Case 3: system audio enabled, audible system.wav
-        try writeSession(
-            id: "audible-system", paths: paths,
-            options: CaptureOptions(title: "Audible system", systemAudio: true),
-            systemTone: .level(0.2)
-        )
-        // Case 4: microphone-only control (system audio disabled)
-        try writeSession(
-            id: "mic-only", paths: paths,
-            options: CaptureOptions(title: "Mic only", systemAudio: false),
-            systemTone: .missing
-        )
-        // Case 5: audible system audio earlier, then lost after route recovery failed
-        try writeSession(
-            id: "lost-mid-call", paths: paths,
-            options: CaptureOptions(title: "Lost mid-call", systemAudio: true),
-            systemTone: .level(0.2),
-            captureWarning: SystemAudioWarning.lostAfterRouteChangeMessage
-        )
-        // Case 6: system audio off in options, but auto-activated for headphones and yielded silence
-        try writeSession(
-            id: "auto-headphone-silent", paths: paths,
-            options: CaptureOptions(title: "Auto headphone silent", systemAudio: false),
-            systemTone: .empty,
-            systemAudioActivated: true
-        )
-
+        let cases: [(id: String, enabled: Bool, track: SystemTrackFixture, warns: Bool)] = [
+            ("missing", true, .missing, true),
+            ("empty", true, .empty, true),
+            ("silent", true, .level(0), true),
+            ("audible", true, .level(0.2), false),
+            ("mic-only", false, .missing, false),
+        ]
         let recorder = RecordingCoordinator(store: store, paths: paths)
-        var saved: [String: Meeting] = [:]
-        for _ in 0..<6 {
+        for fixture in cases {
+            try writeSession(
+                id: fixture.id, paths: paths,
+                options: CaptureOptions(title: fixture.id, systemAudio: fixture.enabled),
+                systemTone: fixture.track
+            )
             await recorder.recover()
+            let interruption = try #require(recorder.session?.error)
             let meeting = try await recorder.finish()
-            saved[meeting.id] = meeting
+            #expect(meeting.status == .ready)
+            #expect(meeting.error == interruption)
+            #expect(meeting.captureWarning == (fixture.warns ? SystemAudioHealthTracker.savedSilenceMessage : nil))
         }
 
-        let empty = try #require(saved["empty-system"])
-        #expect(empty.status == .ready)
-        #expect(empty.captureWarning == SystemAudioWarning.savedSilenceMessage)
-
-        let silent = try #require(saved["silent-system"])
-        #expect(silent.status == .ready)
-        #expect(silent.captureWarning == SystemAudioWarning.savedSilenceMessage)
-
-        let audible = try #require(saved["audible-system"])
-        #expect(audible.status == .ready)
-        #expect(audible.captureWarning == nil)
-
-        let micOnly = try #require(saved["mic-only"])
-        #expect(micOnly.status == .ready)
-        #expect(micOnly.captureWarning == nil)
-
-        let lostMidCall = try #require(saved["lost-mid-call"])
-        #expect(lostMidCall.status == .ready)
-        #expect(lostMidCall.captureWarning == SystemAudioWarning.lostAfterRouteChangeMessage)
-
-        let autoHeadphoneSilent = try #require(saved["auto-headphone-silent"])
-        #expect(autoHeadphoneSilent.status == .ready)
-        #expect(autoHeadphoneSilent.captureWarning == SystemAudioWarning.savedSilenceMessage)
-
         // Capture warning survives clearing `error` (as transcription does) and splitting.
-        let updated = try await store.update(empty.id) {
+        let updated = try await store.update("empty") {
             $0.error = nil
             $0.duration = 2_500
         }
-        #expect(updated.captureWarning == SystemAudioWarning.savedSilenceMessage)
+        #expect(updated.captureWarning == SystemAudioHealthTracker.savedSilenceMessage)
         let parts = try RecordingSplit.parts(updated)
         #expect(parts.count == 3)
-        #expect(parts.allSatisfy { $0.captureWarning == SystemAudioWarning.savedSilenceMessage })
+        #expect(parts.allSatisfy { $0.captureWarning == SystemAudioHealthTracker.savedSilenceMessage })
     }
 
     private enum SystemTrackFixture { case missing, empty, level(Float) }
 
     private func writeSession(
         id: String, paths: Paths, options: CaptureOptions = CaptureOptions(title: "Synthetic meeting"),
-        startedAt: String? = nil, systemTone: SystemTrackFixture = .missing,
-        captureWarning: String? = nil, systemAudioActivated: Bool = false
+        startedAt: String? = nil, systemTone: SystemTrackFixture = .missing
     ) throws {
         let directory = paths.recordingsDirectory.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let state = RecordingSessionState(
             id: id, status: .stopped, elapsed: 1, error: nil,
-            captureWarning: captureWarning, systemAudioActivated: systemAudioActivated,
             options: options, startedAt: startedAt
         )
         try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("session.json"))

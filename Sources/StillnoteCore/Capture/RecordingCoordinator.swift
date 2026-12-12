@@ -7,10 +7,6 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
     public var status: CaptureState
     public var elapsed: Double
     public var error: String?
-    /// Nonfatal warning persisted across interruptions (such as lost system audio after a route switch).
-    public var captureWarning: String? = nil
-    /// True if system audio capture was engaged at any point (explicitly or automatically for headphones).
-    public var systemAudioActivated: Bool = false
     public var options: CaptureOptions
     /// When capture began. Sessions written before this field existed decode as nil.
     public var startedAt: String? = nil
@@ -18,12 +14,11 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
     public var contextLinks: [ContextLink] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, status, elapsed, error, captureWarning, systemAudioActivated, options, startedAt, notes, contextLinks
+        case id, status, elapsed, error, options, startedAt, notes, contextLinks
     }
 
     public init(
         id: String, status: CaptureState, elapsed: Double, error: String? = nil,
-        captureWarning: String? = nil, systemAudioActivated: Bool = false,
         options: CaptureOptions, startedAt: String? = nil,
         notes: String = "", contextLinks: [ContextLink] = []
     ) {
@@ -31,8 +26,6 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
         self.status = status
         self.elapsed = elapsed
         self.error = error
-        self.captureWarning = captureWarning
-        self.systemAudioActivated = systemAudioActivated
         self.options = options
         self.startedAt = startedAt
         self.notes = notes
@@ -45,8 +38,6 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
         status = try values.decode(CaptureState.self, forKey: .status)
         elapsed = try values.decode(Double.self, forKey: .elapsed)
         error = try values.decodeIfPresent(String.self, forKey: .error)
-        captureWarning = try values.decodeIfPresent(String.self, forKey: .captureWarning)
-        systemAudioActivated = try values.decodeIfPresent(Bool.self, forKey: .systemAudioActivated) ?? false
         options = try values.decode(CaptureOptions.self, forKey: .options)
         startedAt = try values.decodeIfPresent(String.self, forKey: .startedAt)
         notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
@@ -81,7 +72,6 @@ public final class RecordingCoordinator {
     public private(set) var session: RecordingSessionState?
     public private(set) var microphoneLevel: CaptureLevel?
     public private(set) var systemLevel: CaptureLevel?
-    public private(set) var systemAudioStatus: SystemAudioStatus = .disabled
     public private(set) var systemAudioWarning: String?
     /// When `session.elapsed` was last reported, so a clock can run smoothly between reports.
     @ObservationIgnored public private(set) var elapsedReportedAt = Date()
@@ -144,7 +134,6 @@ public final class RecordingCoordinator {
                 session = state
                 microphoneLevel = nil
                 systemLevel = nil
-                systemAudioStatus = .disabled
                 systemAudioWarning = nil
                 return
             }
@@ -185,8 +174,6 @@ public final class RecordingCoordinator {
             id: id, status: .starting, elapsed: 0, error: nil, options: options, startedAt: Meeting.now()
         )
         session = state
-        systemAudioStatus = options.systemAudio ? .listening : .disabled
-        systemAudioWarning = nil
         persist(state)
 
         let capture = CaptureSession(options: options, directory: directory)
@@ -204,8 +191,6 @@ public final class RecordingCoordinator {
             eventTask?.cancel()
             eventTask = nil
             session = nil
-            systemAudioStatus = .disabled
-            systemAudioWarning = nil
             try? FileManager.default.removeItem(at: directory)
             throw RecordingError.message(
                 "Capture could not start. Allow Stillnote in System Settings → Privacy & Security → "
@@ -312,20 +297,12 @@ public final class RecordingCoordinator {
         let directory = paths.recordingsDirectory.appendingPathComponent(state.id, isDirectory: true)
         let mixed = directory.appendingPathComponent("mixed.wav")
         try? FileManager.default.removeItem(at: mixed)
-        let mixResult = try AudioMixer.mixWithReport(sessionDirectory: directory, to: mixed)
-        var duration = mixResult.duration
+        let mix = try AudioMixer.mixWithReport(sessionDirectory: directory, to: mixed)
+        var duration = mix.duration
+        let captureWarning = state.options.systemAudio && !mix.hasSystemAudio
+            ? SystemAudioHealthTracker.savedSilenceMessage : nil
 
-        let currentState = session?.id == state.id ? session! : state
-        var warning = currentState.error
-        let captureWarning: String?
-        if let persistedWarning = currentState.captureWarning {
-            captureWarning = persistedWarning
-        } else if currentState.options.systemAudio || currentState.systemAudioActivated,
-                  mixResult.system?.isSilent ?? true {
-            captureWarning = SystemAudioWarning.savedSilenceMessage
-        } else {
-            captureWarning = nil
-        }
+        var warning = session?.error
 
         // Trim before muxing: video takes its audio from this file, and cutting afterwards
         // would leave the two tracks a silence apart.
@@ -372,8 +349,8 @@ public final class RecordingCoordinator {
         var meeting = Meeting(
             id: state.id, title: current.options.title, audioName: "recording.wav",
             language: current.options.language, speakerCount: current.options.speakerCount,
-            duration: duration, videoName: videoName, error: warning, captureWarning: captureWarning,
-            cleanup: record, automaticTitle: current.options.automaticTitle,
+            duration: duration, videoName: videoName, error: warning, captureWarning: captureWarning, cleanup: record,
+            automaticTitle: current.options.automaticTitle,
             recordedAt: Self.keptAudioStart(startedAt: current.startedAt, head: record?.head ?? 0),
             source: .recording
         )
@@ -391,7 +368,6 @@ public final class RecordingCoordinator {
         session = nil
         microphoneLevel = nil
         systemLevel = nil
-        systemAudioStatus = .disabled
         systemAudioWarning = nil
         try? FileManager.default.removeItem(at: directory)
         await recover()
@@ -416,7 +392,6 @@ public final class RecordingCoordinator {
         session = nil
         microphoneLevel = nil
         systemLevel = nil
-        systemAudioStatus = .disabled
         systemAudioWarning = nil
         await recover()
     }
@@ -469,7 +444,6 @@ public final class RecordingCoordinator {
         }
         microphoneLevel = nil
         systemLevel = nil
-        systemAudioStatus = .disabled
         systemAudioWarning = nil
     }
 
@@ -483,31 +457,13 @@ public final class RecordingCoordinator {
             if let error { state.error = error }
             session = state
             persist(state)
-        case .levels(let microphone, let system, let elapsed):
+        case .levels(let microphone, let system, let elapsed, let warning):
+            systemAudioWarning = warning
             microphoneLevel = microphone
             systemLevel = system
             state.elapsed = elapsed
             elapsedReportedAt = Date()
             session = state
-        case .systemAudio(let status, let warning):
-            systemAudioStatus = status
-            systemAudioWarning = warning
-            var changed = false
-            if status != .disabled, !state.systemAudioActivated {
-                state.systemAudioActivated = true
-                changed = true
-            }
-            if let warning,
-               warning == SystemAudioWarning.lostAfterRouteChangeMessage
-                || warning == SystemAudioWarning.headphoneStartFailedMessage,
-               state.captureWarning != warning {
-                state.captureWarning = warning
-                changed = true
-            }
-            if changed {
-                session = state
-                persist(state)
-            }
         }
     }
 
@@ -521,7 +477,6 @@ public final class RecordingCoordinator {
         session = state
         microphoneLevel = nil
         systemLevel = nil
-        systemAudioStatus = .disabled
         systemAudioWarning = nil
         persist(state)
     }

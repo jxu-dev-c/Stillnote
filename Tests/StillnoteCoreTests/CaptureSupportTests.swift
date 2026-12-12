@@ -1,6 +1,6 @@
 import AVFoundation
-import CoreAudio
 import Foundation
+import ScreenCaptureKit
 import Testing
 
 @testable import StillnoteCore
@@ -88,29 +88,57 @@ private func scratchDirectory() throws -> URL {
         await session.stop()
     }
 
-    /// Stopping while an audio-route stream replacement is in flight must cancel and await that
-    /// replacement task before finalizing files and returning.
-    @Test func stopAwaitsInFlightStreamReconfigure() async throws {
+    @Test func stoppingFromMacOSFinishesWithoutAnError() async throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let session = CaptureSession(
-            options: CaptureOptions(title: "Reconfigure Stop", systemAudio: true), directory: directory
-        )
-        let tracker = ReconfigureTracker()
-        try session.simulateInFlightReconfigureForTesting {
-            // Simulate a stream shutdown/restart that runs briefly even after cancellation.
-            try? await Task.sleep(for: .milliseconds(80))
-            await tracker.markFinished()
+        let session = CaptureSession(options: CaptureOptions(title: "User stop"), directory: directory)
+        let stop = NSError(domain: SCStreamError.errorDomain, code: SCStreamError.Code.userStopped.rawValue)
+        session.handleStreamStop(stop)
+        var states: [CaptureState] = []
+        for await event in session.events {
+            if case .state(let state, _, let error) = event {
+                states.append(state)
+                #expect(error == nil)
+            }
         }
-
-        await session.stop()
-        #expect(await tracker.finished)
+        #expect(states == [.stopping, .stopped])
     }
 }
 
-private actor ReconfigureTracker {
-    var finished = false
-    func markFinished() { finished = true }
+@Suite struct RecordingAudioOptionsTests {
+    @Test func newMeetingsIncludePlaybackAndRespectExplicitOptOut() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let options = CaptureOptions(title: "Meeting")
+        #expect(options.systemAudio)
+        #expect(!options.screenVideo)
+        let config = CaptureSession(options: options, directory: directory).audioConfiguration(mic: "default")
+        #expect(config.captureMicrophone)
+        #expect(config.capturesAudio)
+        #expect(config.channelCount == 2)
+        #expect(config.excludesCurrentProcessAudio)
+
+        let micOnly = CaptureOptions(title: "Private", systemAudio: false)
+        let restored = try JSONDecoder().decode(CaptureOptions.self, from: JSONEncoder().encode(micOnly))
+        let disabled = CaptureSession(options: restored, directory: directory).audioConfiguration(mic: "default")
+        #expect(disabled.captureMicrophone)
+        #expect(!disabled.capturesAudio)
+    }
+
+    @Test func recordingDefaultPersistsAndMigrates() async throws {
+        let paths = try temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
+        var settings = AppSettings()
+        #expect(settings.includeSystemAudio)
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        legacy.removeValue(forKey: "include_system_audio")
+        let data = try JSONSerialization.data(withJSONObject: legacy)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).includeSystemAudio)
+        #expect(AppSettings.migrating(from: legacy).settings.includeSystemAudio)
+        settings.includeSystemAudio = false
+        try await Store(paths: paths).saveSettings(settings)
+        #expect(try await Store(paths: paths).settings().includeSystemAudio == false)
+    }
 }
 
 @Suite struct AudioBufferTests {
@@ -223,7 +251,8 @@ private actor ReconfigureTracker {
         let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false
         )!
-        for (name, left, right) in [("left", Float(0.6), Float(0)), ("right", Float(0), Float(0.6)), ("both", Float(0.6), Float(0.6))] {
+        let cases: [(String, Float, Float)] = [("left", 0.6, 0), ("right", 0, 0.6), ("both", 0.6, 0.6)]
+        for (name, left, right) in cases {
             let writer = try PCMWriter(url: directory.appendingPathComponent("\(name).wav"))
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
             buffer.frameLength = 1024
@@ -232,10 +261,9 @@ private actor ReconfigureTracker {
                 buffer.floatChannelData![1][index] = right
             }
             let levels = try writer.append(buffer, at: 0)
-            #expect(levels.0 > 0.25)
-            #expect(levels.1 > 0.25)
-            #expect(writer.maxPeak > 0.25)
-            #expect(writer.buffersWritten == 1)
+            let expected = Double(left + right) / 2
+            #expect(abs(levels.0 - expected) < 0.001)
+            #expect(abs(levels.1 - expected) < 0.001)
             try writer.close()
         }
     }
@@ -289,176 +317,36 @@ private actor ReconfigureTracker {
             let levels = try writer.append(buffer, at: offset)
             #expect(levels.1 > 0.25)
         }
-        #expect(writer.buffersWritten == 4)
         #expect(writer.frames >= Int64(captureRate * 35 / 100))
         try writer.close()
     }
 }
 
-@Suite struct CaptureTimestampMapperTests {
-    @Test func passesThroughHostAlignedTimestampsAndRejectsPreResumeBuffers() {
-        var timeline = CaptureTimeline(start: 1000)
-        var mapper = CaptureTimestampMapper()
-        #expect(mapper.seconds(for: 1001.5, hostNow: 1001.6, timeline: timeline) == 1.5)
-        timeline.pause(at: 1002)
-        #expect(mapper.seconds(for: 1002.1, hostNow: 1002.1, timeline: timeline) == nil)
-        timeline.resume(at: 1010)
-        // Stale pre-resume buffer arriving >2s later must still be rejected, never re-anchored.
-        #expect(mapper.seconds(for: 1001.9, hostNow: 1010.1, timeline: timeline) == nil)
-        #expect(mapper.seconds(for: 1010.5, hostNow: 1010.6, timeline: timeline) == 2.5)
-    }
-
-    @Test func anchorsNonHostZeroBasedClocksAndRejectsPreResumeBuffersAcrossPause() {
-        var timeline = CaptureTimeline(start: 50_000)
-        var mapper = CaptureTimestampMapper()
-        let first = mapper.seconds(for: 0.02, hostNow: 50_001.0, timeline: timeline)
-        let second = mapper.seconds(for: 0.52, hostNow: 50_001.5, timeline: timeline)
-        #expect(first != nil && abs(first! - 1.0) < 0.01)
-        #expect(second != nil && abs(second! - 1.5) < 0.01)
-
-        timeline.pause(at: 50_002.0)
-        #expect(mapper.seconds(for: 1.5, hostNow: 50_002.5, timeline: timeline) == nil)
-        timeline.resume(at: 50_010.0)
-        // Stale pre-resume non-host buffer (maps to 50_001.88 < 50_010.0) is rejected.
-        #expect(mapper.seconds(for: 0.9, hostNow: 50_010.2, timeline: timeline) == nil)
-        // Fresh post-resume non-host buffer (maps to 50_010.48 >= 50_010.0) is placed at 2.48s.
-        let resumed = mapper.seconds(for: 9.5, hostNow: 50_010.5, timeline: timeline)
-        #expect(resumed != nil && abs(resumed! - 2.48) < 0.05)
-
-        // Explicit reset (e.g. stream rebuilt on route change) re-anchors a new zero-based clock.
-        mapper.reset()
-        let rebuilt = mapper.seconds(for: 0.05, hostNow: 50_012.0, timeline: timeline)
-        #expect(rebuilt != nil && abs(rebuilt! - 4.0) < 0.01)
-    }
-}
-
 @Suite struct SystemAudioHealthTrackerTests {
-    @Test func disabledTrackerNeverWarns() {
-        var tracker = SystemAudioHealthTracker(enabled: false)
-        tracker.record(peak: 0)
-        #expect(tracker.status(elapsedActiveSeconds: 120) == .disabled)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 120) == nil)
+    @Test func warnsAgainAfterPlaybackStopsAndClearsOnRecovery() {
+        var tracker = SystemAudioHealthTracker()
+        #expect(tracker.liveWarning(at: 9.9) == nil)
+        let missing = tracker.liveWarning(at: 10)
+        #expect(missing != nil)
+        tracker.record(peak: 0, at: 11)
+        #expect(tracker.liveWarning(at: 11) != nil)
+        #expect(tracker.liveWarning(at: 11) != missing)
+        tracker.record(peak: 0.002, at: 12)
+        #expect(tracker.liveWarning(at: 21.9) == nil)
+        #expect(tracker.liveWarning(at: 22) == missing)
+        tracker.record(peak: 0.3, at: 23)
+        #expect(tracker.liveWarning(at: 23) == nil)
+        tracker.record(peak: 0, at: 33)
+        #expect(tracker.liveWarning(at: 33) != nil)
     }
 
-    @Test func warnsAfterGracePeriodForMissingOrSilentBuffersAndClearsOnAudibleSignal() {
-        var tracker = SystemAudioHealthTracker(enabled: true)
-        #expect(tracker.status(elapsedActiveSeconds: 5) == .listening)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 5) == nil)
-
-        #expect(tracker.status(elapsedActiveSeconds: 10) == .silent)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 10) == SystemAudioWarning.liveNoBuffersMessage)
-
-        tracker.record(peak: 0)
-        #expect(tracker.status(elapsedActiveSeconds: 12) == .silent)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 12) == SystemAudioWarning.liveSilentBuffersMessage)
-
-        // Low-volume remote speech (~-60 dBFS) clears the silence warning immediately.
-        tracker.record(peak: 0.001)
-        #expect(tracker.status(elapsedActiveSeconds: 12) == .active)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 12) == nil)
-    }
-
-    @Test func dynamicallyEnablingAndDisablingTrackerTracksHeadphoneTransitions() {
-        var tracker = SystemAudioHealthTracker(enabled: false)
-        #expect(tracker.status(elapsedActiveSeconds: 30) == .disabled)
-        tracker.setEnabled(true)
-        #expect(tracker.status(elapsedActiveSeconds: 2) == .listening)
-        #expect(tracker.status(elapsedActiveSeconds: 10) == .silent)
-        tracker.setEnabled(false)
-        #expect(tracker.status(elapsedActiveSeconds: 20) == .disabled)
-        #expect(tracker.liveWarning(elapsedActiveSeconds: 20) == nil)
-    }
-}
-
-@Suite struct AudioOutputDeviceInfoTests {
-    @Test func classifiesBuiltInSpeakersAndHeadphonesAccurately() {
-        let builtInSpeakers = AudioOutputDeviceInfo(
-            name: "MacBook Pro Speakers",
-            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
-            dataSource: AudioOutputDeviceInfo.internalSpeakerDataSourceCode,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
-        )
-        #expect(!builtInSpeakers.isHeadphones)
-
-        let wiredHeadphonesByTerminal = AudioOutputDeviceInfo(
-            name: "External Headphones",
-            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
-            dataSource: AudioOutputDeviceInfo.headphoneDataSourceCode,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeHeadphones)]
-        )
-        #expect(wiredHeadphonesByTerminal.isHeadphones)
-
-        let wiredHeadphonesByDataSourceOnly = AudioOutputDeviceInfo(
-            name: "Built-in Output",
-            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
-            dataSource: AudioOutputDeviceInfo.headphoneDataSourceCode,
-            terminalTypes: []
-        )
-        #expect(wiredHeadphonesByDataSourceOnly.isHeadphones)
-
-        let airPods = AudioOutputDeviceInfo(
-            name: "Jason's AirPods Pro",
-            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
-            dataSource: nil,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeUnknown)]
-        )
-        #expect(airPods.isHeadphones)
-
-        let genericBluetoothHeadphones = AudioOutputDeviceInfo(
-            name: "WH-1000XM5",
-            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
-            dataSource: nil,
-            terminalTypes: []
-        )
-        #expect(genericBluetoothHeadphones.isHeadphones)
-
-        let bluetoothSpeaker = AudioOutputDeviceInfo(
-            name: "Living Room Speaker",
-            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
-            dataSource: nil,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
-        )
-        #expect(!bluetoothSpeaker.isHeadphones)
-
-        let usbHeadset = AudioOutputDeviceInfo(
-            name: "Jabra Evolve2 65",
-            transportType: UInt32(kAudioDeviceTransportTypeUSB),
-            dataSource: nil,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeHeadphones)]
-        )
-        #expect(usbHeadset.isHeadphones)
-
-        let usbDongle = AudioOutputDeviceInfo(
-            name: "USB-C to 3.5mm Headphone Jack Adapter",
-            transportType: UInt32(kAudioDeviceTransportTypeUSB),
-            dataSource: nil,
-            terminalTypes: []
-        )
-        #expect(usbDongle.isHeadphones)
-
-        let usbDesktopSpeakers = AudioOutputDeviceInfo(
-            name: "Audioengine A2+ Speakers",
-            transportType: UInt32(kAudioDeviceTransportTypeUSB),
-            dataSource: nil,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
-        )
-        #expect(!usbDesktopSpeakers.isHeadphones)
-
-        let hdmiMonitor = AudioOutputDeviceInfo(
-            name: "G24F 2",
-            transportType: UInt32(kAudioDeviceTransportTypeHDMI),
-            dataSource: nil,
-            terminalTypes: [UInt32(kAudioStreamTerminalTypeHDMI)]
-        )
-        #expect(!hdmiMonitor.isHeadphones)
-
-        let virtualDevice = AudioOutputDeviceInfo(
-            name: "Microsoft Teams Audio",
-            transportType: UInt32(kAudioDeviceTransportTypeVirtual),
-            dataSource: nil,
-            terminalTypes: []
-        )
-        #expect(!virtualDevice.isHeadphones)
+    @Test func pausedTimeDoesNotCountAsSilence() {
+        let tracker = SystemAudioHealthTracker()
+        var clock = CaptureTimeline(start: 100)
+        clock.pause(at: 102)
+        clock.resume(at: 150)
+        #expect(tracker.liveWarning(at: clock.seconds(at: 157)) == nil)
+        #expect(tracker.liveWarning(at: clock.seconds(at: 158)) != nil)
     }
 }
 
@@ -496,65 +384,20 @@ private actor ReconfigureTracker {
         }
     }
 
-    @Test func mixWithReportDistinguishesEmptySilentLowVolumeAndAudibleSystemTracks() throws {
-        // Empty header-only system.wav
-        do {
-            let directory = try scratchDirectory()
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
-            let emptySystem = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
-            try emptySystem.close()
-
-            let report = try AudioMixer.mixWithReport(
-                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
-            )
-            #expect(report.microphone?.isSilent == false)
-            #expect(report.system?.isEmpty == true)
-            #expect(report.system?.isSilent == true)
-        }
-
-        // Zero-filled system.wav
-        do {
-            let directory = try scratchDirectory()
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
-            try write(tone: 0.0, frames: 48_000, to: directory.appendingPathComponent("system.wav"))
-
-            let report = try AudioMixer.mixWithReport(
-                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
-            )
-            #expect(report.microphone?.isSilent == false)
-            #expect(report.system?.isEmpty == false)
-            #expect(report.system?.frames == 48_000)
-            #expect(report.system?.isSilent == true)
-        }
-
-        // Low-volume audible system.wav (~-54 dBFS)
-        do {
-            let directory = try scratchDirectory()
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
-            try write(tone: 0.002, frames: 48_000, to: directory.appendingPathComponent("system.wav"))
-
-            let report = try AudioMixer.mixWithReport(
-                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
-            )
-            #expect(report.system?.isSilent == false)
-            #expect((report.system?.peak ?? 0) >= 0.0015)
-        }
-
-        // Microphone-only session (no system.wav on disk)
-        do {
-            let directory = try scratchDirectory()
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try write(tone: 0.3, frames: 48_000, to: directory.appendingPathComponent("microphone.wav"))
-
-            let report = try AudioMixer.mixWithReport(
-                sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
-            )
-            #expect(report.microphone?.isSilent == false)
-            #expect(report.system == nil)
-        }
+    @Test func detectsQuietPlaybackAfterAnInitialSilentBlock() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try write(tone: 0.3, frames: 96_000, to: directory.appendingPathComponent("microphone.wav"))
+        let writer = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: writer.target, frameCapacity: 1024))
+        buffer.frameLength = buffer.frameCapacity
+        buffer.floatChannelData![0].update(repeating: 0.002, count: 1024)
+        _ = try writer.append(buffer, at: 1.1)
+        try writer.close()
+        let report = try AudioMixer.mixWithReport(
+            sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+        )
+        #expect(report.hasSystemAudio)
     }
 
     private func write(tone: Float, frames: AVAudioFrameCount, to url: URL) throws {

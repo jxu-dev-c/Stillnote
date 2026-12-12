@@ -78,6 +78,7 @@ final class MeetingReminder {
         case .show(let app):
             panel.show(
                 app: app,
+                sources: { [weak model] in model?.quickRecordingSources ?? "" },
                 onStart: { [weak self] in self?.startRecording() },
                 onClose: { [weak self] in self?.close() }
             )
