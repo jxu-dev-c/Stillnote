@@ -221,9 +221,49 @@ import Testing
         #expect(stored.contextLinks == [ContextLink(url: "https://example.com/pr/130", title: "Updated PR #130")])
     }
 
+    @Test func silentOrEmptySystemAudioProducesNonfatalCaptureWarningWithoutBlockingSave() async throws {
+        let paths = try temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
+        let store = try Store(paths: paths)
+
+        let cases: [(id: String, enabled: Bool, track: SystemTrackFixture, warns: Bool)] = [
+            ("missing", true, .missing, true),
+            ("empty", true, .empty, true),
+            ("silent", true, .level(0), true),
+            ("audible", true, .level(0.2), false),
+            ("mic-only", false, .missing, false),
+        ]
+        let recorder = RecordingCoordinator(store: store, paths: paths)
+        for fixture in cases {
+            try writeSession(
+                id: fixture.id, paths: paths,
+                options: CaptureOptions(title: fixture.id, systemAudio: fixture.enabled),
+                systemTone: fixture.track
+            )
+            await recorder.recover()
+            let interruption = try #require(recorder.session?.error)
+            let meeting = try await recorder.finish()
+            #expect(meeting.status == .ready)
+            #expect(meeting.error == interruption)
+            #expect(meeting.captureWarning == (fixture.warns ? SystemAudioHealthTracker.savedSilenceMessage : nil))
+        }
+
+        // Capture warning survives clearing `error` (as transcription does) and splitting.
+        let updated = try await store.update("empty") {
+            $0.error = nil
+            $0.duration = 2_500
+        }
+        #expect(updated.captureWarning == SystemAudioHealthTracker.savedSilenceMessage)
+        let parts = try RecordingSplit.parts(updated)
+        #expect(parts.count == 3)
+        #expect(parts.allSatisfy { $0.captureWarning == SystemAudioHealthTracker.savedSilenceMessage })
+    }
+
+    private enum SystemTrackFixture { case missing, empty, level(Float) }
+
     private func writeSession(
         id: String, paths: Paths, options: CaptureOptions = CaptureOptions(title: "Synthetic meeting"),
-        startedAt: String? = nil
+        startedAt: String? = nil, systemTone: SystemTrackFixture = .missing
     ) throws {
         let directory = paths.recordingsDirectory.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -238,5 +278,22 @@ import Testing
         buffer.floatChannelData![0].update(repeating: 0.25, count: Int(buffer.frameLength))
         _ = try writer.append(buffer, at: 0)
         try writer.close()
+
+        switch systemTone {
+        case .missing:
+            break
+        case .empty:
+            let systemWriter = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+            try systemWriter.close()
+        case .level(let amplitude):
+            let systemWriter = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+            let systemBuffer = try #require(
+                AVAudioPCMBuffer(pcmFormat: systemWriter.target, frameCapacity: UInt32(captureRate))
+            )
+            systemBuffer.frameLength = systemBuffer.frameCapacity
+            systemBuffer.floatChannelData![0].update(repeating: amplitude, count: Int(systemBuffer.frameLength))
+            _ = try systemWriter.append(systemBuffer, at: 0)
+            try systemWriter.close()
+        }
     }
 }

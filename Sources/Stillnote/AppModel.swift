@@ -467,8 +467,11 @@ final class AppModel {
 
     var isRecording: Bool { isReady && recorder.session != nil }
 
-    /// Starts a recording with the saved transcription defaults, the default microphone, no system
-    /// audio, and no screen video: the one-click path the menu bar offers.
+    var quickRecordingSources: String {
+        settings.includeSystemAudio ? "Microphone and system audio" : "Microphone only"
+    }
+
+    /// One-click recordings use the saved audio and transcription defaults, with video off.
     @discardableResult
     func startQuickRecording() async -> Bool {
         guard isReady, recorder.session == nil else { return false }
@@ -477,7 +480,7 @@ final class AppModel {
                 title: CaptureOptions.defaultTitle(),
                 language: try Validation.language(settings.transcription.language),
                 speakerCount: try Validation.speakerCount(settings.transcription.speakerCount),
-                automaticTitle: true
+                systemAudio: settings.includeSystemAudio, automaticTitle: true
             )
             try await recorder.start(options: options)
             return true
@@ -493,6 +496,7 @@ final class AppModel {
     @discardableResult
     func stopRecording(summarize: Bool) async -> Meeting? {
         guard isReady, recorder.session != nil, let meeting = await finishRecording() else { return nil }
+        if let warning = meeting.captureWarning { alertMessage = warning }
         if summarize { await processRecording(meeting) }
         return meeting
     }
@@ -600,6 +604,10 @@ final class AppModel {
 
     func removeRecordingContextLink(_ url: String) {
         _ = recorder.removeContextLink(url)
+    }
+
+    func dismissCaptureWarning(_ id: String) async {
+        await edit(id) { $0.captureWarning = nil }
     }
 
     // MARK: - Transcription

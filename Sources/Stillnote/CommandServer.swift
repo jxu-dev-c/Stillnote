@@ -867,7 +867,12 @@ final class CommandServer {
         } else if !request.has("no-transcribe") {
             message += " Transcription was skipped: \(model.speech.detail)"
         }
-        let payload = RecordPayload(session: nil, meetingID: meeting.id, transcribing: transcribing)
+        if let warning = meeting.captureWarning {
+            message += "\nWarning: \(warning)"
+        }
+        let payload = RecordPayload(
+            session: nil, meetingID: meeting.id, transcribing: transcribing, warning: meeting.captureWarning
+        )
         return try CommandRunner.recordResponse(message, payload)
     }
 

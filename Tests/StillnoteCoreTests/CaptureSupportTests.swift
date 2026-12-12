@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ScreenCaptureKit
 import Testing
 
 @testable import StillnoteCore
@@ -85,6 +86,58 @@ private func scratchDirectory() throws -> URL {
 
         // Calling stop() again after finalization has completed returns immediately.
         await session.stop()
+    }
+
+    @Test func stoppingFromMacOSFinishesWithoutAnError() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = CaptureSession(options: CaptureOptions(title: "User stop"), directory: directory)
+        let stop = NSError(domain: SCStreamError.errorDomain, code: SCStreamError.Code.userStopped.rawValue)
+        session.handleStreamStop(stop)
+        var states: [CaptureState] = []
+        for await event in session.events {
+            if case .state(let state, _, let error) = event {
+                states.append(state)
+                #expect(error == nil)
+            }
+        }
+        #expect(states == [.stopping, .stopped])
+    }
+}
+
+@Suite struct RecordingAudioOptionsTests {
+    @Test func newMeetingsIncludePlaybackAndRespectExplicitOptOut() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let options = CaptureOptions(title: "Meeting")
+        #expect(options.systemAudio)
+        #expect(!options.screenVideo)
+        let config = CaptureSession(options: options, directory: directory).audioConfiguration(mic: "default")
+        #expect(config.captureMicrophone)
+        #expect(config.capturesAudio)
+        #expect(config.channelCount == 2)
+        #expect(config.excludesCurrentProcessAudio)
+
+        let micOnly = CaptureOptions(title: "Private", systemAudio: false)
+        let restored = try JSONDecoder().decode(CaptureOptions.self, from: JSONEncoder().encode(micOnly))
+        let disabled = CaptureSession(options: restored, directory: directory).audioConfiguration(mic: "default")
+        #expect(disabled.captureMicrophone)
+        #expect(!disabled.capturesAudio)
+    }
+
+    @Test func recordingDefaultPersistsAndMigrates() async throws {
+        let paths = try temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
+        var settings = AppSettings()
+        #expect(settings.includeSystemAudio)
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        legacy.removeValue(forKey: "include_system_audio")
+        let data = try JSONSerialization.data(withJSONObject: legacy)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).includeSystemAudio)
+        #expect(AppSettings.migrating(from: legacy).settings.includeSystemAudio)
+        settings.includeSystemAudio = false
+        try await Store(paths: paths).saveSettings(settings)
+        #expect(try await Store(paths: paths).settings().includeSystemAudio == false)
     }
 }
 
@@ -191,6 +244,110 @@ private func scratchDirectory() throws -> URL {
         #expect(read.floatChannelData![0][11000] > 0.45)
         try writer.close()
     }
+
+    @Test func preservesLeftOnlyRightOnlyAndBalancedStereoSignals() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false
+        )!
+        let cases: [(String, Float, Float)] = [("left", 0.6, 0), ("right", 0, 0.6), ("both", 0.6, 0.6)]
+        for (name, left, right) in cases {
+            let writer = try PCMWriter(url: directory.appendingPathComponent("\(name).wav"))
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+            buffer.frameLength = 1024
+            for index in 0..<1024 {
+                buffer.floatChannelData![0][index] = left
+                buffer.floatChannelData![1][index] = right
+            }
+            let levels = try writer.append(buffer, at: 0)
+            let expected = Double(left + right) / 2
+            #expect(abs(levels.0 - expected) < 0.001)
+            #expect(abs(levels.1 - expected) < 0.001)
+            try writer.close()
+        }
+    }
+
+    @Test func downmixesDiscreteMultichannelInputWithoutDroppingOuterChannels() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4)!
+        let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: layout
+        )
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+        buffer.frameLength = 1024
+        for channel in 0..<4 {
+            let value: Float = channel == 3 ? 0.8 : 0
+            buffer.floatChannelData![channel].update(repeating: value, count: 1024)
+        }
+        let writer = try PCMWriter(url: directory.appendingPathComponent("quad.wav"))
+        let levels = try writer.append(buffer, at: 0)
+        #expect(levels.1 > 0.15)
+        #expect(levels.0 > 0.15)
+        try writer.close()
+    }
+
+    /// Simulates Bluetooth A2DP (48 kHz stereo) -> HFP (16 kHz mono) -> A2DP -> wired/USB (44.1 kHz stereo)
+    /// format transitions within a single recording.
+    @Test func handlesMidStreamFormatTransitionsWithoutLosingSignal() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("transitions.wav")
+        let writer = try PCMWriter(url: url)
+
+        let steps: [(Double, AVAudioChannelCount, Double, Float)] = [
+            (48_000, 2, 0.0, 0.4),
+            (16_000, 1, 0.1, 0.5),
+            (48_000, 2, 0.2, 0.4),
+            (44_100, 2, 0.3, 0.35),
+        ]
+        for (rate, channels, offset, amplitude) in steps {
+            let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: channels, interleaved: false
+            )!
+            let count = AVAudioFrameCount(rate * 0.1)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+            buffer.frameLength = count
+            for ch in 0..<Int(channels) {
+                for i in 0..<Int(count) {
+                    buffer.floatChannelData![ch][i] = sin(Float(i) * 0.1) * amplitude
+                }
+            }
+            let levels = try writer.append(buffer, at: offset)
+            #expect(levels.1 > 0.25)
+        }
+        #expect(writer.frames >= Int64(captureRate * 35 / 100))
+        try writer.close()
+    }
+}
+
+@Suite struct SystemAudioHealthTrackerTests {
+    @Test func warnsAgainAfterPlaybackStopsAndClearsOnRecovery() {
+        var tracker = SystemAudioHealthTracker()
+        #expect(tracker.liveWarning(at: 9.9) == nil)
+        let missing = tracker.liveWarning(at: 10)
+        #expect(missing != nil)
+        tracker.record(peak: 0, at: 11)
+        #expect(tracker.liveWarning(at: 11) != nil)
+        #expect(tracker.liveWarning(at: 11) != missing)
+        tracker.record(peak: 0.002, at: 12)
+        #expect(tracker.liveWarning(at: 21.9) == nil)
+        #expect(tracker.liveWarning(at: 22) == missing)
+        tracker.record(peak: 0.3, at: 23)
+        #expect(tracker.liveWarning(at: 23) == nil)
+        tracker.record(peak: 0, at: 33)
+        #expect(tracker.liveWarning(at: 33) != nil)
+    }
+
+    @Test func pausedTimeDoesNotCountAsSilence() {
+        let tracker = SystemAudioHealthTracker()
+        var clock = CaptureTimeline(start: 100)
+        clock.pause(at: 102)
+        clock.resume(at: 150)
+        #expect(tracker.liveWarning(at: clock.seconds(at: 157)) == nil)
+        #expect(tracker.liveWarning(at: clock.seconds(at: 158)) != nil)
+    }
 }
 
 @Suite struct AudioMixerTests {
@@ -225,6 +382,22 @@ private func scratchDirectory() throws -> URL {
                 sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
             )
         }
+    }
+
+    @Test func detectsQuietPlaybackAfterAnInitialSilentBlock() throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try write(tone: 0.3, frames: 96_000, to: directory.appendingPathComponent("microphone.wav"))
+        let writer = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: writer.target, frameCapacity: 1024))
+        buffer.frameLength = buffer.frameCapacity
+        buffer.floatChannelData![0].update(repeating: 0.002, count: 1024)
+        _ = try writer.append(buffer, at: 1.1)
+        try writer.close()
+        let report = try AudioMixer.mixWithReport(
+            sessionDirectory: directory, to: directory.appendingPathComponent("mixed.wav")
+        )
+        #expect(report.hasSystemAudio)
     }
 
     private func write(tone: Float, frames: AVAudioFrameCount, to url: URL) throws {

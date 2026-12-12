@@ -86,6 +86,9 @@ struct RecordingPage: View {
                     case .starting: StatusPill(text: "Starting", tone: .accent)
                     case .stopping, .stopped: StatusPill(text: model.recorder.isSaving ? "Saving" : "Stopped", tone: .accent)
                     }
+                    if session.status == .recording, model.recorder.systemAudioWarning != nil {
+                        StatusPill(text: "System audio quiet", tone: .warning)
+                    }
                     Text("Started \(MeetingText.time(started))")
                         .font(.system(size: 13.5))
                         .foregroundStyle(DS.text2)
@@ -165,7 +168,7 @@ struct RecordingPage: View {
     }
 
     private func sources(_ session: RecordingSessionState) -> String {
-        var sources = [session.options.systemAudio ? "System audio and your microphone" : "Your microphone"]
+        var sources = [session.options.systemAudio ? "System audio and your microphone" : "Your microphone only"]
         if session.options.screenVideo { sources.append("screen") }
         return sources.joined(separator: " · ")
     }
@@ -177,6 +180,8 @@ struct RecordingPage: View {
             return "Allow Microphone and Screen & System Audio Recording in the macOS prompts."
         case .paused:
             return "Recording is paused. Resume when you’re ready."
+        case .recording:
+            return model.recorder.systemAudioWarning
         default:
             return nil
         }

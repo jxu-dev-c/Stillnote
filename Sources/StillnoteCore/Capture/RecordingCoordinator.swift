@@ -72,6 +72,7 @@ public final class RecordingCoordinator {
     public private(set) var session: RecordingSessionState?
     public private(set) var microphoneLevel: CaptureLevel?
     public private(set) var systemLevel: CaptureLevel?
+    public private(set) var systemAudioWarning: String?
     /// When `session.elapsed` was last reported, so a clock can run smoothly between reports.
     @ObservationIgnored public private(set) var elapsedReportedAt = Date()
 
@@ -133,6 +134,7 @@ public final class RecordingCoordinator {
                 session = state
                 microphoneLevel = nil
                 systemLevel = nil
+                systemAudioWarning = nil
                 return
             }
         }
@@ -168,7 +170,7 @@ public final class RecordingCoordinator {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        var state = RecordingSessionState(
+        let state = RecordingSessionState(
             id: id, status: .starting, elapsed: 0, error: nil, options: options, startedAt: Meeting.now()
         )
         session = state
@@ -295,7 +297,10 @@ public final class RecordingCoordinator {
         let directory = paths.recordingsDirectory.appendingPathComponent(state.id, isDirectory: true)
         let mixed = directory.appendingPathComponent("mixed.wav")
         try? FileManager.default.removeItem(at: mixed)
-        var duration = try AudioMixer.mix(sessionDirectory: directory, to: mixed)
+        let mix = try AudioMixer.mixWithReport(sessionDirectory: directory, to: mixed)
+        var duration = mix.duration
+        let captureWarning = state.options.systemAudio && !mix.hasSystemAudio
+            ? SystemAudioHealthTracker.savedSilenceMessage : nil
 
         var warning = session?.error
 
@@ -344,7 +349,7 @@ public final class RecordingCoordinator {
         var meeting = Meeting(
             id: state.id, title: current.options.title, audioName: "recording.wav",
             language: current.options.language, speakerCount: current.options.speakerCount,
-            duration: duration, videoName: videoName, error: warning, cleanup: record,
+            duration: duration, videoName: videoName, error: warning, captureWarning: captureWarning, cleanup: record,
             automaticTitle: current.options.automaticTitle,
             recordedAt: Self.keptAudioStart(startedAt: current.startedAt, head: record?.head ?? 0),
             source: .recording
@@ -363,6 +368,7 @@ public final class RecordingCoordinator {
         session = nil
         microphoneLevel = nil
         systemLevel = nil
+        systemAudioWarning = nil
         try? FileManager.default.removeItem(at: directory)
         await recover()
         return meeting
@@ -386,6 +392,7 @@ public final class RecordingCoordinator {
         session = nil
         microphoneLevel = nil
         systemLevel = nil
+        systemAudioWarning = nil
         await recover()
     }
 
@@ -437,6 +444,7 @@ public final class RecordingCoordinator {
         }
         microphoneLevel = nil
         systemLevel = nil
+        systemAudioWarning = nil
     }
 
     private func apply(_ event: CaptureEvent, sessionID: String) {
@@ -449,7 +457,8 @@ public final class RecordingCoordinator {
             if let error { state.error = error }
             session = state
             persist(state)
-        case .levels(let microphone, let system, let elapsed):
+        case .levels(let microphone, let system, let elapsed, let warning):
+            systemAudioWarning = warning
             microphoneLevel = microphone
             systemLevel = system
             state.elapsed = elapsed
@@ -468,6 +477,7 @@ public final class RecordingCoordinator {
         session = state
         microphoneLevel = nil
         systemLevel = nil
+        systemAudioWarning = nil
         persist(state)
     }
 

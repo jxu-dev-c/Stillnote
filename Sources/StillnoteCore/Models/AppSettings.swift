@@ -285,6 +285,7 @@ public struct TaggingSettings: Codable, Hashable, Sendable {
 }
 
 public struct AppSettings: Codable, Hashable, Sendable {
+    public var includeSystemAudio = true
     public var splitThresholdMinutes: Int = 50
     public var transcription: TranscriptionSettings
     public var summary: SummarySettings
@@ -296,6 +297,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case transcription, summary, cleanup, cli, tagging
+        case includeSystemAudio = "include_system_audio"
         case splitThresholdMinutes = "split_threshold_minutes"
         case meetingReminders = "meeting_reminders"
         case speakerRecognition = "speaker_recognition"
@@ -333,6 +335,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
             // Records written before meeting tags carry no key; suggesting tags is opt-in.
             tagging: try values.decodeIfPresent(TaggingSettings.self, forKey: .tagging) ?? .init()
         )
+        includeSystemAudio = try values.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) ?? true
         let threshold = try values.decodeIfPresent(Int.self, forKey: .splitThresholdMinutes) ?? 50
         splitThresholdMinutes = threshold > 0 ? threshold : 50
     }
@@ -346,6 +349,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// holding retired providers and API credentials — loads and migrates in place.
     public static func migrating(from object: [String: Any]) -> (settings: AppSettings, changed: Bool) {
         var settings = AppSettings()
+        settings.includeSystemAudio = object["include_system_audio"] as? Bool ?? true
         if let threshold = object["split_threshold_minutes"] as? Int, threshold > 0 {
             settings.splitThresholdMinutes = threshold
         }

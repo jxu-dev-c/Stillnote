@@ -9,10 +9,15 @@ import SwiftUI
 final class MeetingReminderPanel {
     private var panel: NSPanel?
 
-    func show(app: MeetingApp, onStart: @escaping () -> Void, onClose: @escaping () -> Void) {
+    func show(
+        app: MeetingApp, sources: @escaping () -> String,
+        onStart: @escaping () -> Void, onClose: @escaping () -> Void
+    ) {
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let host = NSHostingView(rootView: MeetingReminderView(app: app, onStart: onStart, onClose: onClose))
+        let host = NSHostingView(rootView: MeetingReminderView(
+            app: app, sources: sources, onStart: onStart, onClose: onClose
+        ))
         panel.contentView = host
         let size = host.fittingSize
         let screen = NSScreen.screens.first ?? NSScreen.main
@@ -31,7 +36,7 @@ final class MeetingReminderPanel {
         }
         NSAccessibility.post(
             element: panel, notification: .announcementRequested,
-            userInfo: [.announcement: "Stillnote: \(app.name) is using the microphone. Record this meeting?"]
+            userInfo: [.announcement: "Stillnote: \(app.name) is using the microphone. Record this meeting? \(sources())."]
         )
     }
 
@@ -73,6 +78,7 @@ private final class ReminderPanel: NSPanel {
 
 private struct MeetingReminderView: View {
     let app: MeetingApp
+    let sources: () -> String
     let onStart: () -> Void
     let onClose: () -> Void
 
@@ -85,7 +91,7 @@ private struct MeetingReminderView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Record this meeting?")
                     .font(.headline)
-                Text("\(app.name) is using the microphone")
+                Text("\(app.name) · \(sources())")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

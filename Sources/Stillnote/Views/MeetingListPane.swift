@@ -896,7 +896,7 @@ struct NewMeetingButton: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .help(recording ? "Show the recording in progress" : "Start recording a meeting (⌘R for options)")
+        .help(recording ? "Show the recording in progress" : "\(model.quickRecordingSources) · ⌘R for options")
         .contextMenu {
             Button("New Recording with Options…") { sheet = .record }
                 .disabled(recording)

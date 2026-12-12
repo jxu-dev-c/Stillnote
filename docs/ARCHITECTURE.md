@@ -159,13 +159,24 @@ its own.
 
 ## Capture
 
-`CaptureSession` uses ScreenCaptureKit for the selected microphone, optional system audio,
-and opt-in screen video, all on one serial callback queue. Both audio sources are
-normalized to mono 48 kHz PCM and written to seekable WAVs whose headers are rewritten
-after every buffer, so audio survives a crash. A pause-adjusted host clock places every
-sample, so removed pauses stay aligned across sources and sparse gaps read as silence.
-Levels are reported every 200 ms. Capture stops if microphone callbacks cease for eight
-seconds or after 90 minutes of recorded time.
+New Meeting, the menu bar, meeting reminders and **⌘R** use `AppSettings.includeSystemAudio`,
+which defaults to true. **⌘R** can override it for one recording. The CLI independently
+defaults to system audio unless given `--no-system-audio`. The session stores the effective
+choice in `CaptureOptions.systemAudio`. Output device changes never override that choice.
+
+`CaptureSession` uses a single ScreenCaptureKit stream for the selected microphone,
+optional system audio and opt-in video. It requests 48 kHz stereo and excludes Stillnote’s
+own playback. Audio callbacks share a serial queue and a pause-adjusted host clock.
+`PCMWriter` resamples each input while preserving its channels, then averages them into
+mono 48 kHz PCM. Seekable WAV headers are updated after each buffer for crash recovery.
+Capture stops after eight seconds without microphone callbacks, at 90 minutes of recorded
+time, or when macOS ends the stream. A user stop leaves the recording available to save.
+
+Every 200 ms the level update includes a live notice if enabled system audio has had no
+audible signal for ten seconds of recording time. Playback clears the notice. On save or
+recovery, `AudioMixer.mixWithReport` checks system samples before mixing. An enabled but
+missing, empty or silent track adds a dismissible `capture_warning` to the saved meeting.
+This survives transcription and splitting. See the [device checks](CAPTURE-VERIFICATION.md).
 
 Finishing trims silence before anything else reads the mix, because screen video takes its
 audio from that file and cutting afterwards would leave the two tracks a silence apart. The

@@ -5,6 +5,12 @@ Recordings, transcripts, notes, speaker contacts, and summaries are stored local
 the Mac account and backups accordingly. Deleting a meeting removes its database record
 and associated media, but does not erase backups or guarantee forensic erasure.
 
+When you start a recording, Stillnote includes the microphone and system audio by default.
+System audio can include calls, notifications and playback from other apps. To record only
+the microphone, turn off **Include system audio by default** in **Settings → Record** or
+uncheck **Include system audio** in **⌘R** for one meeting. The command line has its own
+option, `stillnote record start --no-system-audio`. Screen video requires a separate opt-in.
+
 Network activity includes dependency installation, public Hugging Face model downloads,
 page-title and favicon requests for context links, optional summary CLI requests, and optional OpenAI requests for suggested tags.
 Summaries send transcript text and speaker labels to the provider chosen in

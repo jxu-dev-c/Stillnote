@@ -3,6 +3,31 @@ import Foundation
 
 public let captureRate = 48_000
 
+/// Use recording time so pauses never count toward the silence window. A notification
+/// sound early in the meeting must not hide a later loss of remote audio.
+struct SystemAudioHealthTracker {
+    static let silenceThreshold = 2.5e-4  // about -72 dBFS
+    static let savedSilenceMessage =
+        "No system audio was detected. Your microphone recording was saved. "
+        + "Check your audio output and recording permissions."
+
+    private var lastBuffer = 0.0
+    private var lastAudible = 0.0
+
+    mutating func record(peak: Double, at elapsed: Double) {
+        lastBuffer = elapsed
+        if peak.isFinite, peak >= Self.silenceThreshold { lastAudible = elapsed }
+    }
+
+    func liveWarning(at elapsed: Double) -> String? {
+        guard elapsed - lastAudible >= 10 else { return nil }
+        if elapsed - lastBuffer >= 10 {
+            return "No system audio signal received for 10 seconds. Check your output and recording permissions."
+        }
+        return "System audio has been quiet for 10 seconds. If someone is speaking, check your audio output."
+    }
+}
+
 public struct CaptureTimeline {
     public var start: Double
     public var pausedAt: Double?
@@ -68,11 +93,25 @@ public final class PCMWriter {
     }
     public func append(_ buffer: AVAudioPCMBuffer, at seconds: Double) throws -> (Double, Double) {
         if converter?.inputFormat != buffer.format {
-            converter = AVAudioConverter(from: buffer.format, to: target)
+            // Preserve the channel layout during resampling. Direct conversion to mono
+            // can discard speech carried only on the right or another discrete channel.
+            let format: AVAudioFormat
+            if let layout = buffer.format.channelLayout {
+                format = AVAudioFormat(standardFormatWithSampleRate: target.sampleRate, channelLayout: layout)
+            } else if let standard = AVAudioFormat(
+                standardFormatWithSampleRate: target.sampleRate, channels: buffer.format.channelCount
+            ) {
+                format = standard
+            } else {
+                throw CaptureError.message("The captured audio format is unsupported.")
+            }
+            converter = AVAudioConverter(from: buffer.format, to: format)
         }
-        guard let converter else { throw CaptureError.message("The microphone audio format is unsupported.") }
+        guard let converter else { throw CaptureError.message("The captured audio format is unsupported.") }
         let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 64)
-        let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity)!
+        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
+            throw CaptureError.message("Could not allocate the audio conversion buffer.")
+        }
         var supplied = false
         var error: NSError?
         let result = converter.convert(to: output, error: &error) { _, status in
@@ -81,11 +120,17 @@ public final class PCMWriter {
         }
         guard result != .error else { throw error ?? CaptureError.message("Audio conversion failed.") as NSError }
         let count = Int(output.frameLength)
-        guard count > 0, let samples = output.floatChannelData?[0] else { return (0, 0) }
+        guard count > 0, let samples = output.floatChannelData else { return (0, 0) }
+        let channels = Int(output.format.channelCount)
         var energy: Double = 0; var peak: Double = 0
         var pcm = [Int16](repeating: 0, count: count)
         for index in 0..<count {
-            let value = samples[index].isFinite ? Double(samples[index]) : 0
+            var sum = 0.0
+            for channel in 0..<channels {
+                let sample = samples[channel][index]
+                if sample.isFinite { sum += Double(sample) }
+            }
+            let value = sum / Double(channels)
             energy += value * value; peak = max(peak, abs(value))
             pcm[index] = Int16(max(-1, min(1, value)) * 32767).littleEndian
         }

@@ -13,7 +13,15 @@ public enum AudioMixer {
 
     @discardableResult
     public static func mix(sessionDirectory: URL, to destination: URL) throws -> Double {
+        try mixWithReport(sessionDirectory: sessionDirectory, to: destination).duration
+    }
+
+    static func mixWithReport(
+        sessionDirectory: URL, to destination: URL
+    ) throws -> (duration: Double, hasSystemAudio: Bool) {
         var inputs: [AVAudioFile] = []
+        var systemFile: AVAudioFile?
+        var hasSystemAudio = false
         for name in ["microphone.wav", "system.wav"] {
             let url = sessionDirectory.appendingPathComponent(name)
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
@@ -34,6 +42,7 @@ public enum AudioMixer {
                     "The captured audio format is invalid. The original files remain on disk."
                 )
             }
+            if name == "system.wav" { systemFile = file }
             inputs.append(file)
         }
         guard !inputs.isEmpty else {
@@ -77,6 +86,11 @@ public enum AudioMixer {
                 scratch.frameLength = 0
                 try file.read(into: scratch, frameCount: length)
                 guard let samples = scratch.floatChannelData?[0] else { continue }
+                // Inspect the unmixed track, including when recovering after a crash.
+                if file === systemFile, !hasSystemAudio {
+                    let block = UnsafeBufferPointer(start: samples, count: Int(scratch.frameLength))
+                    hasSystemAudio = block.contains { abs($0) >= Float(SystemAudioHealthTracker.silenceThreshold) }
+                }
                 for index in 0..<Int(scratch.frameLength) {
                     // Equal gain leaves headroom even with both voices at full scale.
                     target[index] += samples[index] * gain
@@ -87,6 +101,6 @@ public enum AudioMixer {
             position += Int64(length)
         }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-        return Double(frames) / Double(captureRate)
+        return (Double(frames) / Double(captureRate), hasSystemAudio)
     }
 }

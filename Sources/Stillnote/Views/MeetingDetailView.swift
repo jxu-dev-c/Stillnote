@@ -134,6 +134,9 @@ struct MeetingDetailView: View {
     private var main: some View {
         VStack(spacing: 0) {
             header
+            if let warning = meeting.captureWarning {
+                captureWarningBanner(warning)
+            }
             switch page {
             case .transcript:
                 TranscriptPage(
@@ -201,6 +204,35 @@ struct MeetingDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(EdgeInsets(top: 14, leading: 28, bottom: 4, trailing: 28))
         .zIndex(1)
+    }
+
+    private func captureWarningBanner(_ warning: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(DS.Accent.orange.ink)
+            Text(warning)
+                .font(.system(size: 13))
+                .foregroundStyle(DS.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button {
+                Task { await model.dismissCaptureWarning(meeting.id) }
+            } label: {
+                Icon(.close, size: 13, lineWidth: 2)
+                    .foregroundStyle(DS.text2)
+                    .frame(width: 24, height: 24)
+                    .hoverFill(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss warning")
+            .accessibilityLabel("Dismiss warning")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(DS.Accent.orange.tint, in: .rect(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 28)
+        .padding(.top, 8)
     }
 
     private var statusPill: StatusPill? {

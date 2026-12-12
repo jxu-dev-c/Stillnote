@@ -231,7 +231,9 @@ are busy are skipped by an `--all` sweep and do not appear.
 ```
 
 `transcribing: false` after a stop means transcription was skipped — `message` says why, usually
-that the speech model is not installed.
+that the speech model is not installed. If system audio was enabled and no audible
+playback was captured, the stop reply includes a nonfatal `warning` string. The microphone
+recording is still saved.
 
 ## `status`
 

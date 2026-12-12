@@ -8,7 +8,7 @@ struct RecordingSheet: View {
 
     @State private var microphoneID = ""
     @State private var displayID: UInt32?
-    @State private var systemAudio = false
+    @State private var systemAudio = true
     @State private var screenVideo = false
     @State private var language = "auto"
     @State private var speakerCount: Int?
@@ -56,6 +56,13 @@ struct RecordingSheet: View {
             .formStyle(.grouped)
             .frame(height: screenVideo ? 245 : 195)
 
+            Text(systemAudio
+                ? "Records sound from other apps, including calls and notifications."
+                : "Microphone only. You’ll miss remote voices played through headphones.")
+                .font(.callout)
+                .foregroundStyle(systemAudio ? Color.secondary : Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -86,6 +93,7 @@ struct RecordingSheet: View {
 
     private func prepare() {
         if !initialized {
+            systemAudio = model.settings.includeSystemAudio
             language = model.settings.transcription.language
             speakerCount = model.settings.transcription.speakerCount
             initialized = true

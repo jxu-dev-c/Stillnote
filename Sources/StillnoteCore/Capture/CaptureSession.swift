@@ -26,7 +26,7 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
 
     public init(
         title: String, language: String = "auto", speakerCount: Int? = nil, microphoneID: String = "",
-        displayID: UInt32? = nil, systemAudio: Bool = false, screenVideo: Bool = false,
+        displayID: UInt32? = nil, systemAudio: Bool = true, screenVideo: Bool = false,
         automaticTitle: Bool = false
     ) {
         self.title = title
@@ -72,7 +72,7 @@ public struct CaptureLevel: Codable, Hashable, Sendable {
 
 public enum CaptureEvent: Sendable {
     case state(CaptureState, elapsed: Double, error: String?)
-    case levels(microphone: CaptureLevel?, system: CaptureLevel?, elapsed: Double)
+    case levels(microphone: CaptureLevel?, system: CaptureLevel?, elapsed: Double, systemAudioWarning: String?)
 }
 
 func captureHostTime() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
@@ -98,6 +98,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var stopping = false
     private var stopped = false
     private var failure: String?
+    private var systemHealth = SystemAudioHealthTracker()
     private var lastMic = 0.0
     private var lastSystem = 0.0
     private var microphoneLevel: CaptureLevel?
@@ -115,6 +116,17 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     // MARK: - Lifecycle
+
+    func audioConfiguration(mic: String) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.captureMicrophone = true
+        config.microphoneCaptureDeviceID = mic
+        config.capturesAudio = options.systemAudio
+        config.sampleRate = captureRate
+        config.channelCount = 2
+        config.excludesCurrentProcessAudio = true
+        return config
+    }
 
     public func start() async throws {
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -144,13 +156,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
             throw CaptureError.message("The selected display is disconnected. Refresh the device list and retry.")
         }
         let screen = options.screenVideo
-        let config = SCStreamConfiguration()
-        config.captureMicrophone = true
-        config.microphoneCaptureDeviceID = mic
-        config.capturesAudio = options.systemAudio
-        config.sampleRate = captureRate
-        config.channelCount = 1
-        config.excludesCurrentProcessAudio = true
+        let config = audioConfiguration(mic: mic)
         // Audio-only mode never installs a screen output or writes screen frames.
         let scale = min(1, 1920.0 / Double(display.width))
         config.width = screen ? max(2, Int(Double(display.width) * scale) / 2 * 2) : 2
@@ -259,14 +265,17 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
         let now = captureHostTime()
         if timeline.pausedAt != nil || now - lastMic > 0.6 { microphoneLevel = .silent }
         if timeline.pausedAt != nil || now - lastSystem > 0.6 { systemLevel = .silent }
+        let elapsed = timeline.seconds(at: now)
+        let warning = options.systemAudio && timeline.pausedAt == nil
+            ? systemHealth.liveWarning(at: elapsed) : nil
         continuation.yield(
-            .levels(microphone: microphoneLevel, system: systemLevel, elapsed: timeline.seconds(at: now))
+            .levels(microphone: microphoneLevel, system: systemLevel, elapsed: elapsed, systemAudioWarning: warning)
         )
         if timeline.pausedAt == nil, now - lastMic > 8 {
             failure = "Microphone input stopped. The captured audio is available to save. "
                 + "Reconnect your microphone before recording again."
             finish()
-        } else if timeline.seconds(at: now) >= Validation.maxRecordingSeconds {
+        } else if elapsed >= Validation.maxRecordingSeconds {
             failure = "The 90-minute recording limit was reached. Save this recording and start another."
             finish()
         }
@@ -275,9 +284,17 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
     // MARK: - SCStream
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        handleStreamStop(error)
+    }
+
+    func handleStreamStop(_ error: Error) {
         queue.async {
             guard !self.stopping else { return }
-            self.failure = "Native capture stopped: \(error.localizedDescription)"
+            // Stopping from the macOS recording controls is an intentional end to capture.
+            let nsError = error as NSError
+            if nsError.domain != SCStreamError.errorDomain || nsError.code != SCStreamError.Code.userStopped.rawValue {
+                self.failure = "Native capture stopped: \(error.localizedDescription)"
+            }
             self.finish()
         }
     }
@@ -310,6 +327,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @
                 } else {
                     systemLevel = level
                     lastSystem = captureHostTime()
+                    systemHealth.record(peak: level.peak, at: timeline.seconds(at: lastSystem))
                 }
             }
         } catch {

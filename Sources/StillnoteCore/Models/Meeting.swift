@@ -140,6 +140,9 @@ public struct Meeting: Codable, Identifiable, Sendable, Hashable {
     public var progress: Double
     public var stage: String
     public var error: String?
+    /// Nonfatal warning recorded when capture finished (such as silent system audio). Kept
+    /// separate from `error` so starting or finishing transcription does not clear it.
+    public var captureWarning: String?
     public var audioName: String
     public var audioURL: String
     public var videoURL: String?
@@ -176,6 +179,7 @@ public struct Meeting: Codable, Identifiable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, duration, status, progress, stage, error, language, speakers, segments, summary, notes, cleanup
+        case captureWarning = "capture_warning"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case audioName = "audio_name"
@@ -205,6 +209,7 @@ public struct Meeting: Codable, Identifiable, Sendable, Hashable {
         progress = try values.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         stage = try values.decodeIfPresent(String.self, forKey: .stage) ?? ""
         error = try values.decodeIfPresent(String.self, forKey: .error)
+        captureWarning = try values.decodeIfPresent(String.self, forKey: .captureWarning)
         audioName = try values.decodeIfPresent(String.self, forKey: .audioName) ?? "recording.wav"
         audioURL = try values.decodeIfPresent(String.self, forKey: .audioURL) ?? ""
         // Legacy rows predate these fields; storage.py applied the same defaults on read.
@@ -246,7 +251,8 @@ public struct Meeting: Codable, Identifiable, Sendable, Hashable {
     public init(
         id: String, title: String, audioName: String, language: String, speakerCount: Int?,
         duration: Double, videoName: String? = nil, error: String? = nil,
-        cleanup: MeetingCleanup? = nil, automaticTitle: Bool = false, recordedAt: String? = nil,
+        captureWarning: String? = nil, cleanup: MeetingCleanup? = nil,
+        automaticTitle: Bool = false, recordedAt: String? = nil,
         source: MeetingSource? = nil
     ) {
         let timestamp = Meeting.now()
@@ -259,6 +265,7 @@ public struct Meeting: Codable, Identifiable, Sendable, Hashable {
         self.progress = 0
         self.stage = "Ready to transcribe"
         self.error = error
+        self.captureWarning = captureWarning
         self.audioName = audioName
         self.audioURL = "/api/meetings/\(id)/audio"
         self.videoURL = videoName == nil ? nil : "/api/meetings/\(id)/video"
