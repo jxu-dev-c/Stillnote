@@ -11,6 +11,9 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
     public var microphoneID: String
     public var displayID: UInt32?
     public var systemAudio: Bool
+    /// Automatically capture system audio whenever the Mac's default output is headphones
+    /// (wired, USB, or Bluetooth), even when `systemAudio` is off.
+    public var autoSystemAudioForHeadphones: Bool
     public var screenVideo: Bool
     /// True when nobody named the recording, so its summary may give it a better title.
     public var automaticTitle: Bool
@@ -21,13 +24,15 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
         case microphoneID = "microphone_id"
         case displayID = "display_id"
         case systemAudio = "system_audio"
+        case autoSystemAudioForHeadphones = "auto_system_audio_for_headphones"
         case screenVideo = "screen_video"
         case automaticTitle = "automatic_title"
     }
 
     public init(
         title: String, language: String = "auto", speakerCount: Int? = nil, microphoneID: String = "",
-        displayID: UInt32? = nil, systemAudio: Bool = false, screenVideo: Bool = false,
+        displayID: UInt32? = nil, systemAudio: Bool = false,
+        autoSystemAudioForHeadphones: Bool = true, screenVideo: Bool = false,
         automaticTitle: Bool = false
     ) {
         self.title = title
@@ -36,6 +41,7 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
         self.microphoneID = microphoneID
         self.displayID = displayID
         self.systemAudio = systemAudio
+        self.autoSystemAudioForHeadphones = autoSystemAudioForHeadphones
         self.screenVideo = screenVideo
         self.automaticTitle = automaticTitle
     }
@@ -48,6 +54,8 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
         microphoneID = try values.decode(String.self, forKey: .microphoneID)
         displayID = try values.decodeIfPresent(UInt32.self, forKey: .displayID)
         systemAudio = try values.decode(Bool.self, forKey: .systemAudio)
+        autoSystemAudioForHeadphones =
+            try values.decodeIfPresent(Bool.self, forKey: .autoSystemAudioForHeadphones) ?? true
         screenVideo = try values.decode(Bool.self, forKey: .screenVideo)
         // Sessions interrupted before this field existed were always named by the user.
         automaticTitle = try values.decodeIfPresent(Bool.self, forKey: .automaticTitle) ?? false
@@ -141,6 +149,11 @@ private final class AudioOutputRouteMonitor: @unchecked Sendable {
         watchedDevice = device
         let addresses = [
             AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDataSource,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            ),
+            AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyNominalSampleRate,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
@@ -215,11 +228,16 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
     private var reconfiguringStream = false
     private var pendingStreamReconfigure = false
     private var reconfigureRetryCount = 0
+    private var systemAudioEngaged = false
+    private var systemAudioHadActiveStream = false
+    private var systemAudioActiveSeconds = 0.0
+    private var lastTickHostTime: Double?
     private var systemAudioLostWarning: String?
     private var timeline = CaptureTimeline(start: 0)
     private var micTimestamps = CaptureTimestampMapper()
     private var systemTimestamps = CaptureTimestampMapper()
     private var systemHealth: SystemAudioHealthTracker
+    private let outputIsHeadphones: @Sendable () -> Bool
     private var lastReportedSystemStatus: SystemAudioStatus?
     private var lastReportedSystemWarning: String?
     private var microphone: PCMWriter?
@@ -241,6 +259,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
         self.options = options
         self.directory = directory
         self.systemHealth = SystemAudioHealthTracker(enabled: options.systemAudio)
+        self.outputIsHeadphones = { CaptureDeviceCatalog.defaultOutputDevice()?.isHeadphones ?? false }
         var sink: AsyncStream<CaptureEvent>.Continuation!
         events = AsyncStream(bufferingPolicy: .bufferingNewest(32)) { sink = $0 }
         continuation = sink
@@ -249,6 +268,36 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
 
     // MARK: - Lifecycle
 
+    private func shouldCaptureSystemAudioNow() -> Bool {
+        options.systemAudio || (options.autoSystemAudioForHeadphones && outputIsHeadphones())
+    }
+
+    private func buildScreenCaptureSpec(capturesAudio: Bool) async throws -> (SCContentFilter, SCStreamConfiguration) {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let displayID = options.displayID ?? CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            throw CaptureError.message("The selected display is disconnected. Refresh the device list and retry.")
+        }
+        let screen = options.screenVideo
+        let config = SCStreamConfiguration()
+        // Keep microphone capture out of SCStream so headset/Bluetooth mic activation
+        // cannot stall or silence the system audio tap.
+        config.captureMicrophone = false
+        config.capturesAudio = capturesAudio
+        config.sampleRate = captureRate
+        // Request ScreenCaptureKit's native stereo mixdown and normalize to mono in PCMWriter.
+        config.channelCount = 2
+        config.excludesCurrentProcessAudio = true
+        // Audio-only mode never installs a screen output or writes screen frames.
+        let scale = min(1, 1920.0 / Double(display.width))
+        config.width = screen ? max(2, Int(Double(display.width) * scale) / 2 * 2) : 2
+        config.height = screen ? max(2, Int(Double(display.height) * scale) / 2 * 2) : 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: screen ? 15 : 1)
+        config.showsCursor = screen
+        config.queueDepth = 5
+        return (SCContentFilter(display: display, excludingWindows: []), config)
+    }
+
     public func start() async throws {
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw CaptureError.message(
@@ -256,41 +305,21 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
             )
         }
         let micDevice = try resolveMicrophone()
-        let needsSCStream = options.systemAudio || options.screenVideo
+        let captureSystemAtStart = shouldCaptureSystemAudioNow()
+        let needsSCStream = captureSystemAtStart || options.screenVideo
         var resolvedFilter: SCContentFilter?
         var resolvedConfig: SCStreamConfiguration?
         if needsSCStream {
             // Enumeration and start deliberately happen only after the user starts a recording.
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            let displayID = options.displayID ?? CGMainDisplayID()
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-                throw CaptureError.message("The selected display is disconnected. Refresh the device list and retry.")
-            }
-            let screen = options.screenVideo
-            let config = SCStreamConfiguration()
-            // Keep microphone capture out of SCStream so headset/Bluetooth mic activation
-            // cannot stall or silence the system audio tap.
-            config.captureMicrophone = false
-            config.capturesAudio = options.systemAudio
-            config.sampleRate = captureRate
-            // Request ScreenCaptureKit's native stereo mixdown and normalize to mono in PCMWriter.
-            config.channelCount = 2
-            config.excludesCurrentProcessAudio = true
-            // Audio-only mode never installs a screen output or writes screen frames.
-            let scale = min(1, 1920.0 / Double(display.width))
-            config.width = screen ? max(2, Int(Double(display.width) * scale) / 2 * 2) : 2
-            config.height = screen ? max(2, Int(Double(display.height) * scale) / 2 * 2) : 2
-            config.minimumFrameInterval = CMTime(value: 1, timescale: screen ? 15 : 1)
-            config.showsCursor = screen
-            config.queueDepth = 5
-            resolvedFilter = SCContentFilter(display: display, excludingWindows: [])
-            resolvedConfig = config
+            let spec = try await buildScreenCaptureSpec(capturesAudio: captureSystemAtStart)
+            resolvedFilter = spec.0
+            resolvedConfig = spec.1
         }
 
         let builtMicSession = try makeMicrophoneSession(for: micDevice)
         do {
             microphone = try PCMWriter(url: directory.appendingPathComponent("microphone.wav"))
-            if options.systemAudio {
+            if captureSystemAtStart {
                 system = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
             }
             if options.screenVideo, let config = resolvedConfig {
@@ -299,7 +328,9 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
 
             let builtStream: SCStream?
             if let filter = resolvedFilter, let config = resolvedConfig {
-                builtStream = try makeScreenCaptureStream(filter: filter, config: config)
+                builtStream = try makeScreenCaptureStream(
+                    filter: filter, config: config, capturesAudio: captureSystemAtStart
+                )
             } else {
                 builtStream = nil
             }
@@ -310,6 +341,11 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
                 self.streamConfig = resolvedConfig
                 self.stream = builtStream
                 self.micSession = builtMicSession
+                self.systemAudioEngaged = captureSystemAtStart
+                self.systemAudioHadActiveStream = captureSystemAtStart
+                self.systemAudioActiveSeconds = 0
+                self.lastTickHostTime = startTime
+                self.systemHealth = SystemAudioHealthTracker(enabled: captureSystemAtStart)
                 self.timeline = CaptureTimeline(start: startTime)
                 self.micTimestamps = CaptureTimestampMapper()
                 self.systemTimestamps = CaptureTimestampMapper()
@@ -343,15 +379,18 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
             let now = captureHostTime()
             self.lastMic = now
             self.lastSystem = now
-            if self.options.systemAudio {
+            self.lastTickHostTime = now
+            if self.options.systemAudio || self.options.autoSystemAudioForHeadphones {
                 let monitor = AudioOutputRouteMonitor(queue: self.queue) { [weak self] in
-                    self?.scheduleSystemStreamReconfigure()
+                    guard let self else { return }
+                    self.reconfigureRetryCount = 0
+                    self.scheduleSystemStreamReconfigure()
                 }
                 monitor.start()
                 self.routeMonitor = monitor
             }
             self.emitState(.recording)
-            self.emitSystemAudioStatusIfChanged(elapsed: self.timeline.seconds(at: now))
+            self.emitSystemAudioStatusIfChanged()
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(200))
             timer.setEventHandler { [weak self] in self?.tick() }
@@ -395,10 +434,10 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
     }
 
     private func makeScreenCaptureStream(
-        filter: SCContentFilter, config: SCStreamConfiguration
+        filter: SCContentFilter, config: SCStreamConfiguration, capturesAudio: Bool
     ) throws -> SCStream {
         let capture = SCStream(filter: filter, configuration: config, delegate: self)
-        if options.systemAudio { try capture.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
+        if capturesAudio { try capture.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
         if options.screenVideo { try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue) }
         return capture
     }
@@ -489,10 +528,10 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
 
     // MARK: - Output route recovery
 
-    /// Debounces rapid Core Audio device/format updates (such as Bluetooth A2DP ↔ HFP transitions)
-    /// before rebuilding the ScreenCaptureKit stream to rebind the system audio tap.
+    /// Debounces rapid Core Audio device/format updates (such as plugging in headphones or
+    /// Bluetooth A2DP ↔ HFP transitions) before engaging, stopping, or rebinding `SCStream`.
     private func scheduleSystemStreamReconfigure(delay: DispatchTimeInterval = .milliseconds(400)) {
-        guard !stopping, options.systemAudio, streamFilter != nil, streamConfig != nil else { return }
+        guard !stopping, options.systemAudio || options.autoSystemAudioForHeadphones else { return }
         routeReconfigureWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.reconfigureSystemStream()
@@ -502,9 +541,10 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
     }
 
     private func reconfigureSystemStream() {
-        guard !stopping, options.systemAudio,
-              let filter = streamFilter, let config = streamConfig
-        else { return }
+        guard !stopping, options.systemAudio || options.autoSystemAudioForHeadphones else { return }
+        let wantSystemAudio = shouldCaptureSystemAudioNow()
+        // Ignore speaker-only Core Audio notifications when system audio is neither running nor wanted.
+        guard wantSystemAudio || systemAudioEngaged else { return }
         if reconfiguringStream {
             pendingStreamReconfigure = true
             return
@@ -517,21 +557,78 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
         stream = nil
         systemTimestamps.reset()
 
+        let hadActiveSystemStream = systemAudioHadActiveStream
+        if wantSystemAudio {
+            if system == nil {
+                do {
+                    system = try PCMWriter(url: directory.appendingPathComponent("system.wav"))
+                } catch {
+                    reconfiguringStream = false
+                    failure = error.localizedDescription
+                    finish()
+                    return
+                }
+            }
+            systemAudioEngaged = true
+            systemAudioLostWarning = nil
+            systemHealth.setEnabled(true)
+            emitSystemAudioStatusIfChanged()
+        } else {
+            systemAudioEngaged = false
+            systemAudioLostWarning = nil
+            systemLevel = .silent
+            systemHealth.setEnabled(false)
+            emitSystemAudioStatusIfChanged()
+        }
+
+        let needsStream = wantSystemAudio || options.screenVideo
+        let cachedFilter = streamFilter
+        let cachedConfig = streamConfig
+
         reconfigureTask = Task { [weak self] in
             try? await previous?.stopCapture()
             guard let self else { return }
-            let shouldStart = self.queue.sync {
+            let shouldContinue = self.queue.sync {
                 !self.stopping && self.streamGeneration == generation && !Task.isCancelled
             }
-            guard shouldStart else { return }
+            guard shouldContinue else { return }
+            guard needsStream else {
+                self.queue.async {
+                    guard self.streamGeneration == generation else { return }
+                    self.reconfiguringStream = false
+                    self.reconfigureTask = nil
+                    self.reconfigureRetryCount = 0
+                    if self.pendingStreamReconfigure {
+                        self.pendingStreamReconfigure = false
+                        self.reconfigureSystemStream()
+                    }
+                }
+                return
+            }
             do {
-                let replacement = try self.makeScreenCaptureStream(filter: filter, config: config)
+                let filter: SCContentFilter
+                let config: SCStreamConfiguration
+                if let cachedFilter, let cachedConfig {
+                    cachedConfig.capturesAudio = wantSystemAudio
+                    filter = cachedFilter
+                    config = cachedConfig
+                } else {
+                    let spec = try await self.buildScreenCaptureSpec(capturesAudio: wantSystemAudio)
+                    filter = spec.0
+                    config = spec.1
+                }
+                let replacement = try self.makeScreenCaptureStream(
+                    filter: filter, config: config, capturesAudio: wantSystemAudio
+                )
                 try await replacement.startCapture()
                 let adopted = self.queue.sync { () -> Bool in
                     guard !self.stopping, self.streamGeneration == generation, !Task.isCancelled else {
                         return false
                     }
+                    self.streamFilter = filter
+                    self.streamConfig = config
                     self.stream = replacement
+                    if wantSystemAudio { self.systemAudioHadActiveStream = true }
                     self.reconfiguringStream = false
                     self.reconfigureTask = nil
                     self.reconfigureRetryCount = 0
@@ -558,8 +655,10 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
                         self.failure = "Native capture stopped after an audio output change: \(error.localizedDescription)"
                         self.finish()
                     } else {
-                        self.systemAudioLostWarning = SystemAudioWarning.lostAfterRouteChangeMessage
-                        self.emitSystemAudioStatusIfChanged(elapsed: self.timeline.seconds(at: captureHostTime()))
+                        self.systemAudioLostWarning = hadActiveSystemStream
+                            ? SystemAudioWarning.lostAfterRouteChangeMessage
+                            : SystemAudioWarning.headphoneStartFailedMessage
+                        self.emitSystemAudioStatusIfChanged()
                     }
                 }
             }
@@ -572,15 +671,15 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
         continuation.yield(.state(state, elapsed: timeline.seconds(at: captureHostTime()), error: failure))
     }
 
-    private func emitSystemAudioStatusIfChanged(elapsed: Double) {
+    private func emitSystemAudioStatusIfChanged() {
         let status: SystemAudioStatus
         let warning: String?
         if let lostWarning = systemAudioLostWarning {
             status = .silent
             warning = lostWarning
         } else {
-            status = systemHealth.status(elapsedActiveSeconds: elapsed)
-            warning = systemHealth.liveWarning(elapsedActiveSeconds: elapsed)
+            status = systemHealth.status(elapsedActiveSeconds: systemAudioActiveSeconds)
+            warning = systemHealth.liveWarning(elapsedActiveSeconds: systemAudioActiveSeconds)
         }
         guard status != lastReportedSystemStatus || warning != lastReportedSystemWarning else { return }
         lastReportedSystemStatus = status
@@ -592,13 +691,18 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
         guard !stopping else { return }
         let now = captureHostTime()
         let elapsed = timeline.seconds(at: now)
+        if timeline.pausedAt == nil, systemAudioEngaged {
+            let delta = max(0, min(1.0, now - (lastTickHostTime ?? now)))
+            systemAudioActiveSeconds += delta
+        }
+        lastTickHostTime = now
         if timeline.pausedAt != nil || now - lastMic > 0.6 { microphoneLevel = .silent }
-        if timeline.pausedAt != nil || now - lastSystem > 0.6 { systemLevel = .silent }
+        if timeline.pausedAt != nil || !systemAudioEngaged || now - lastSystem > 0.6 { systemLevel = .silent }
         continuation.yield(
             .levels(microphone: microphoneLevel, system: systemLevel, elapsed: elapsed)
         )
         if timeline.pausedAt == nil {
-            emitSystemAudioStatusIfChanged(elapsed: elapsed)
+            emitSystemAudioStatusIfChanged()
         }
         if timeline.pausedAt == nil, now - lastMic > 8 {
             failure = "Microphone input stopped. The captured audio is available to save. "
@@ -650,7 +754,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async {
             guard stream === self.stream, !self.stopping, !self.reconfiguringStream else { return }
-            if self.options.systemAudio && !self.options.screenVideo && self.reconfigureRetryCount < 1 {
+            if self.systemAudioEngaged && !self.options.screenVideo && self.reconfigureRetryCount < 1 {
                 self.reconfigureRetryCount += 1
                 self.scheduleSystemStreamReconfigure(delay: .milliseconds(400))
                 return
@@ -695,7 +799,7 @@ public final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate,
                 systemLevel = level
                 lastSystem = hostNow
                 systemHealth.record(peak: level.peak)
-                emitSystemAudioStatusIfChanged(elapsed: timeline.seconds(at: hostNow))
+                emitSystemAudioStatusIfChanged()
             }
         } catch {
             failure = error.localizedDescription

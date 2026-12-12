@@ -162,20 +162,27 @@ its own.
 `CaptureSession` captures the selected microphone through `AVCaptureSession` (`AVCaptureAudioDataOutput`)
 and captures optional system audio and opt-in screen video through `ScreenCaptureKit`, all on one
 serial callback queue. Keeping microphone capture outside `SCStream` prevents Bluetooth headset
-profile switches (A2DP ↔ HFP) from interfering with the system audio tap. System audio is requested
-as native stereo 48 kHz and normalized alongside the microphone to mono 48 kHz PCM (including
-even downmixing for discrete multichannel inputs) in seekable WAVs whose headers are rewritten after
-every buffer, so audio survives a crash. A Core Audio output-route monitor watches default output
-device and sample-rate/stream-configuration changes and rebinds `SCStream` across headphone and
-Bluetooth transitions. `CaptureTimestampMapper` places samples on the shared pause-adjusted host
-clock, rejecting pre-resume buffers while anchoring non-host device clocks instead of dropping them.
-Levels are reported every 200 ms. Capture stops if microphone callbacks cease for eight seconds or
-after 90 minutes of recorded time.
+profile switches (A2DP ↔ HFP) from interfering with the system audio tap. Even when **Include system
+audio** is off (the default for **New Meeting**, the menu bar, meeting reminders, and **⌘R**),
+`CaptureOptions.autoSystemAudioForHeadphones` inspects the Core Audio default output device
+(`CaptureDeviceCatalog.defaultOutputDevice`) and automatically engages system audio capture whenever
+the active output is headphones (wired 3.5 mm, USB headset/headphones, or Bluetooth/AirPods)—both at
+recording start and if headphones are connected mid-recording—and disengages it when switching back
+to built-in speakers. Explicit CLI `--no-system-audio` disables both explicit and automatic system
+audio. System audio is requested as native stereo 48 kHz and normalized alongside the microphone to
+mono 48 kHz PCM (including even downmixing for stereo and discrete multichannel inputs) in seekable
+WAVs whose headers are rewritten after every buffer, so audio survives a crash. A Core Audio
+output-route monitor watches default output device, output data source, and sample-rate/stream-configuration
+changes to engage, stop, or rebind `SCStream` across headphone and Bluetooth transitions.
+`CaptureTimestampMapper` places samples on the shared pause-adjusted host clock, rejecting pre-resume
+buffers while anchoring non-host device clocks instead of dropping them. Levels are reported every
+200 ms. Capture stops if microphone callbacks cease for eight seconds or after 90 minutes of recorded time.
 
-System audio health is tracked independently whenever system audio is enabled: if no audible signal
-arrives after ten seconds of active capture, a live nonfatal warning is shown while recording. When
-saving (including recovered interrupted sessions), `AudioMixer.mixWithReport` inspects `system.wav`
-during the single-pass mix; if system audio was enabled but yielded no audible audio, the microphone
+System audio health is tracked independently whenever system audio is engaged (explicitly or
+automatically for headphones): if no audible signal arrives after ten seconds of active system-audio
+capture, a live nonfatal warning is shown while recording. When saving (including recovered
+interrupted sessions), `AudioMixer.mixWithReport` inspects `system.wav` during the single-pass mix;
+if system audio was engaged but yielded no audible audio (or failed to start/recover), the microphone
 recording is saved as `.ready` with `Meeting.capture_warning` set. Unlike `Meeting.error`,
 `capture_warning` survives transcription and recording splits so the user still sees a dismissible
 warning banner instead of silently discovering a missing remote track. See

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import Testing
 
@@ -355,6 +356,109 @@ private actor ReconfigureTracker {
         tracker.record(peak: 0.001)
         #expect(tracker.status(elapsedActiveSeconds: 12) == .active)
         #expect(tracker.liveWarning(elapsedActiveSeconds: 12) == nil)
+    }
+
+    @Test func dynamicallyEnablingAndDisablingTrackerTracksHeadphoneTransitions() {
+        var tracker = SystemAudioHealthTracker(enabled: false)
+        #expect(tracker.status(elapsedActiveSeconds: 30) == .disabled)
+        tracker.setEnabled(true)
+        #expect(tracker.status(elapsedActiveSeconds: 2) == .listening)
+        #expect(tracker.status(elapsedActiveSeconds: 10) == .silent)
+        tracker.setEnabled(false)
+        #expect(tracker.status(elapsedActiveSeconds: 20) == .disabled)
+        #expect(tracker.liveWarning(elapsedActiveSeconds: 20) == nil)
+    }
+}
+
+@Suite struct AudioOutputDeviceInfoTests {
+    @Test func classifiesBuiltInSpeakersAndHeadphonesAccurately() {
+        let builtInSpeakers = AudioOutputDeviceInfo(
+            name: "MacBook Pro Speakers",
+            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
+            dataSource: AudioOutputDeviceInfo.internalSpeakerDataSourceCode,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
+        )
+        #expect(!builtInSpeakers.isHeadphones)
+
+        let wiredHeadphonesByTerminal = AudioOutputDeviceInfo(
+            name: "External Headphones",
+            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
+            dataSource: AudioOutputDeviceInfo.headphoneDataSourceCode,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeHeadphones)]
+        )
+        #expect(wiredHeadphonesByTerminal.isHeadphones)
+
+        let wiredHeadphonesByDataSourceOnly = AudioOutputDeviceInfo(
+            name: "Built-in Output",
+            transportType: UInt32(kAudioDeviceTransportTypeBuiltIn),
+            dataSource: AudioOutputDeviceInfo.headphoneDataSourceCode,
+            terminalTypes: []
+        )
+        #expect(wiredHeadphonesByDataSourceOnly.isHeadphones)
+
+        let airPods = AudioOutputDeviceInfo(
+            name: "Jason's AirPods Pro",
+            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
+            dataSource: nil,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeUnknown)]
+        )
+        #expect(airPods.isHeadphones)
+
+        let genericBluetoothHeadphones = AudioOutputDeviceInfo(
+            name: "WH-1000XM5",
+            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
+            dataSource: nil,
+            terminalTypes: []
+        )
+        #expect(genericBluetoothHeadphones.isHeadphones)
+
+        let bluetoothSpeaker = AudioOutputDeviceInfo(
+            name: "Living Room Speaker",
+            transportType: UInt32(kAudioDeviceTransportTypeBluetooth),
+            dataSource: nil,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
+        )
+        #expect(!bluetoothSpeaker.isHeadphones)
+
+        let usbHeadset = AudioOutputDeviceInfo(
+            name: "Jabra Evolve2 65",
+            transportType: UInt32(kAudioDeviceTransportTypeUSB),
+            dataSource: nil,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeHeadphones)]
+        )
+        #expect(usbHeadset.isHeadphones)
+
+        let usbDongle = AudioOutputDeviceInfo(
+            name: "USB-C to 3.5mm Headphone Jack Adapter",
+            transportType: UInt32(kAudioDeviceTransportTypeUSB),
+            dataSource: nil,
+            terminalTypes: []
+        )
+        #expect(usbDongle.isHeadphones)
+
+        let usbDesktopSpeakers = AudioOutputDeviceInfo(
+            name: "Audioengine A2+ Speakers",
+            transportType: UInt32(kAudioDeviceTransportTypeUSB),
+            dataSource: nil,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeSpeaker)]
+        )
+        #expect(!usbDesktopSpeakers.isHeadphones)
+
+        let hdmiMonitor = AudioOutputDeviceInfo(
+            name: "G24F 2",
+            transportType: UInt32(kAudioDeviceTransportTypeHDMI),
+            dataSource: nil,
+            terminalTypes: [UInt32(kAudioStreamTerminalTypeHDMI)]
+        )
+        #expect(!hdmiMonitor.isHeadphones)
+
+        let virtualDevice = AudioOutputDeviceInfo(
+            name: "Microsoft Teams Audio",
+            transportType: UInt32(kAudioDeviceTransportTypeVirtual),
+            dataSource: nil,
+            terminalTypes: []
+        )
+        #expect(!virtualDevice.isHeadphones)
     }
 }
 

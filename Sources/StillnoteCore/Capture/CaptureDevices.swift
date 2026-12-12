@@ -1,7 +1,63 @@
 import AVFoundation
 import AppKit
+import CoreAudio
 import CoreGraphics
 import Foundation
+
+/// Core Audio metadata for the active output device, used to detect headphone/headset routes.
+public struct AudioOutputDeviceInfo: Equatable, Sendable {
+    public let name: String
+    public let transportType: UInt32
+    public let dataSource: UInt32?
+    public let terminalTypes: [UInt32]
+
+    public init(
+        name: String, transportType: UInt32, dataSource: UInt32? = nil, terminalTypes: [UInt32] = []
+    ) {
+        self.name = name
+        self.transportType = transportType
+        self.dataSource = dataSource
+        self.terminalTypes = terminalTypes
+    }
+
+    /// Four-character Core Audio data source code for the built-in headphone jack (`'hdpn'`).
+    public static let headphoneDataSourceCode: UInt32 = 0x6864706E
+    /// Four-character Core Audio data source code for built-in internal speakers (`'ispk'`).
+    public static let internalSpeakerDataSourceCode: UInt32 = 0x6973706B
+
+    /// True when playback on this output will not be picked up acoustically by the microphone
+    /// (wired 3.5 mm headphones, USB headsets/headphones, or Bluetooth headphones/AirPods).
+    public var isHeadphones: Bool {
+        if terminalTypes.contains(UInt32(kAudioStreamTerminalTypeHeadphones)) {
+            return true
+        }
+        if dataSource == Self.headphoneDataSourceCode {
+            return true
+        }
+        let lowered = name.lowercased()
+        let nameLooksLikeHeadphones = Self.headphoneNameHints.contains { lowered.contains($0) }
+        if nameLooksLikeHeadphones {
+            return true
+        }
+        let explicitlySpeaker = dataSource == Self.internalSpeakerDataSourceCode
+            || terminalTypes.contains(UInt32(kAudioStreamTerminalTypeSpeaker))
+            || terminalTypes.contains(UInt32(kAudioStreamTerminalTypeLFESpeaker))
+            || Self.speakerNameHints.contains { lowered.contains($0) }
+        switch transportType {
+        case UInt32(kAudioDeviceTransportTypeBluetooth),
+             UInt32(kAudioDeviceTransportTypeBluetoothLE),
+             UInt32(kAudioDeviceTransportTypeUSB):
+            return !explicitlySpeaker
+        default:
+            return false
+        }
+    }
+
+    private static let headphoneNameHints = [
+        "headphone", "headset", "airpod", "earpod", "earphone", "earbud", "beats", "pods", "buds",
+    ]
+    private static let speakerNameHints = ["speaker", "homepod", "soundbar"]
+}
 
 public struct CaptureDevice: Identifiable, Hashable, Sendable {
     public let id: String
@@ -110,5 +166,77 @@ public enum CaptureDeviceCatalog {
             displays: displays,
             defaultDisplayID: CGMainDisplayID()
         )
+    }
+
+    /// Reads Core Audio metadata for the current default system output device without opening
+    /// any audio stream or triggering a permission prompt.
+    public static func defaultOutputDevice() -> AudioOutputDeviceInfo? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device
+        ) == noErr, device != kAudioObjectUnknown else {
+            return nil
+        }
+
+        let name = stringProperty(device, selector: kAudioObjectPropertyName) ?? ""
+        let transportType = uint32Property(
+            device, selector: kAudioDevicePropertyTransportType, scope: kAudioObjectPropertyScopeGlobal
+        ) ?? UInt32(kAudioDeviceTransportTypeUnknown)
+        let dataSource = uint32Property(
+            device, selector: kAudioDevicePropertyDataSource, scope: kAudioDevicePropertyScopeOutput
+        )
+        let terminalTypes = outputStreamIDs(for: device).compactMap { stream in
+            uint32Property(
+                stream, selector: kAudioStreamPropertyTerminalType, scope: kAudioObjectPropertyScopeGlobal
+            )
+        }
+        return AudioOutputDeviceInfo(
+            name: name, transportType: transportType, dataSource: dataSource, terminalTypes: terminalTypes
+        )
+    }
+
+    private static func uint32Property(
+        _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope
+    ) -> UInt32? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(object, &address) else { return nil }
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private static func stringProperty(_ object: AudioObjectID, selector: AudioObjectPropertySelector) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0)
+        }
+        guard status == noErr, let value else { return nil }
+        return value.takeRetainedValue() as String
+    }
+
+    private static func outputStreamIDs(for device: AudioObjectID) -> [AudioObjectID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var streams = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.stride)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &streams) == noErr else { return [] }
+        return Array(streams.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride))
     }
 }

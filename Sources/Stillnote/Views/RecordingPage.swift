@@ -168,7 +168,14 @@ struct RecordingPage: View {
     }
 
     private func sources(_ session: RecordingSessionState) -> String {
-        var sources = [session.options.systemAudio ? "System audio and your microphone" : "Your microphone"]
+        var sources: [String]
+        if session.options.systemAudio {
+            sources = ["System audio and your microphone"]
+        } else if model.recorder.systemAudioStatus != .disabled {
+            sources = ["Headphone audio and your microphone"]
+        } else {
+            sources = ["Your microphone"]
+        }
         if session.options.screenVideo { sources.append("screen") }
         return sources.joined(separator: " · ")
     }

@@ -24,6 +24,11 @@ public enum SystemAudioWarning {
     public static let lostAfterRouteChangeMessage =
         "System audio capture stopped after an audio output change. Your microphone recording was saved."
 
+    public static let headphoneStartFailedMessage =
+        "Headphones were detected, but system audio could not start. "
+            + "Allow Stillnote in System Settings → Privacy & Security → Screen & System Audio Recording "
+            + "to capture remote audio on headphones."
+
     public static let liveNoBuffersMessage =
         "No system audio signal received yet. Check your audio output device and "
             + "Screen & System Audio Recording permission."
@@ -34,12 +39,16 @@ public enum SystemAudioWarning {
 
 /// Tracks whether an enabled system-audio stream is delivering audible samples.
 public struct SystemAudioHealthTracker: Equatable, Sendable {
-    public let enabled: Bool
+    public private(set) var enabled: Bool
     public private(set) var buffersReceived: Int = 0
     public private(set) var maxPeak: Double = 0
     public private(set) var hasAudibleAudio = false
 
     public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+
+    public mutating func setEnabled(_ enabled: Bool) {
         self.enabled = enabled
     }
 

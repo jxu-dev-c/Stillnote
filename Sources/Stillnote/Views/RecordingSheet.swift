@@ -45,6 +45,7 @@ struct RecordingSheet: View {
                     ForEach(model.capabilities.microphones) { Text($0.name).tag($0.id) }
                 }
                 Toggle("Include system audio", isOn: $systemAudio)
+                    .help("Always capture system audio. When off, headphone audio is still captured automatically.")
                 Toggle("Record screen video", isOn: $screenVideo)
                 if screenVideo {
                     Picker("Display", selection: $displayID) {

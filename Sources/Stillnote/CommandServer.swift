@@ -823,6 +823,7 @@ final class CommandServer {
             try request.integer("speakers") ?? model.settings.transcription.speakerCount
         )
         options.systemAudio = !request.has("no-system-audio")
+        options.autoSystemAudioForHeadphones = !request.has("no-system-audio")
         options.screenVideo = request.has("screen-video")
         if let mic = request.value("mic") {
             guard let device = matchDevice(mic, in: model.capabilities.microphones) else {

@@ -9,6 +9,8 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
     public var error: String?
     /// Nonfatal warning persisted across interruptions (such as lost system audio after a route switch).
     public var captureWarning: String? = nil
+    /// True if system audio capture was engaged at any point (explicitly or automatically for headphones).
+    public var systemAudioActivated: Bool = false
     public var options: CaptureOptions
     /// When capture began. Sessions written before this field existed decode as nil.
     public var startedAt: String? = nil
@@ -16,12 +18,13 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
     public var contextLinks: [ContextLink] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, status, elapsed, error, captureWarning, options, startedAt, notes, contextLinks
+        case id, status, elapsed, error, captureWarning, systemAudioActivated, options, startedAt, notes, contextLinks
     }
 
     public init(
         id: String, status: CaptureState, elapsed: Double, error: String? = nil,
-        captureWarning: String? = nil, options: CaptureOptions, startedAt: String? = nil,
+        captureWarning: String? = nil, systemAudioActivated: Bool = false,
+        options: CaptureOptions, startedAt: String? = nil,
         notes: String = "", contextLinks: [ContextLink] = []
     ) {
         self.id = id
@@ -29,6 +32,7 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
         self.elapsed = elapsed
         self.error = error
         self.captureWarning = captureWarning
+        self.systemAudioActivated = systemAudioActivated
         self.options = options
         self.startedAt = startedAt
         self.notes = notes
@@ -42,6 +46,7 @@ public struct RecordingSessionState: Codable, Hashable, Sendable {
         elapsed = try values.decode(Double.self, forKey: .elapsed)
         error = try values.decodeIfPresent(String.self, forKey: .error)
         captureWarning = try values.decodeIfPresent(String.self, forKey: .captureWarning)
+        systemAudioActivated = try values.decodeIfPresent(Bool.self, forKey: .systemAudioActivated) ?? false
         options = try values.decode(CaptureOptions.self, forKey: .options)
         startedAt = try values.decodeIfPresent(String.self, forKey: .startedAt)
         notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
@@ -315,7 +320,8 @@ public final class RecordingCoordinator {
         let captureWarning: String?
         if let persistedWarning = currentState.captureWarning {
             captureWarning = persistedWarning
-        } else if currentState.options.systemAudio, mixResult.system?.isSilent ?? true {
+        } else if currentState.options.systemAudio || currentState.systemAudioActivated,
+                  mixResult.system?.isSilent ?? true {
             captureWarning = SystemAudioWarning.savedSilenceMessage
         } else {
             captureWarning = nil
@@ -486,9 +492,19 @@ public final class RecordingCoordinator {
         case .systemAudio(let status, let warning):
             systemAudioStatus = status
             systemAudioWarning = warning
-            if warning == SystemAudioWarning.lostAfterRouteChangeMessage,
+            var changed = false
+            if status != .disabled, !state.systemAudioActivated {
+                state.systemAudioActivated = true
+                changed = true
+            }
+            if let warning,
+               warning == SystemAudioWarning.lostAfterRouteChangeMessage
+                || warning == SystemAudioWarning.headphoneStartFailedMessage,
                state.captureWarning != warning {
                 state.captureWarning = warning
+                changed = true
+            }
+            if changed {
                 session = state
                 persist(state)
             }

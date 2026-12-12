@@ -257,10 +257,17 @@ import Testing
             systemTone: .level(0.2),
             captureWarning: SystemAudioWarning.lostAfterRouteChangeMessage
         )
+        // Case 6: system audio off in options, but auto-activated for headphones and yielded silence
+        try writeSession(
+            id: "auto-headphone-silent", paths: paths,
+            options: CaptureOptions(title: "Auto headphone silent", systemAudio: false),
+            systemTone: .empty,
+            systemAudioActivated: true
+        )
 
         let recorder = RecordingCoordinator(store: store, paths: paths)
         var saved: [String: Meeting] = [:]
-        for _ in 0..<5 {
+        for _ in 0..<6 {
             await recorder.recover()
             let meeting = try await recorder.finish()
             saved[meeting.id] = meeting
@@ -286,6 +293,10 @@ import Testing
         #expect(lostMidCall.status == .ready)
         #expect(lostMidCall.captureWarning == SystemAudioWarning.lostAfterRouteChangeMessage)
 
+        let autoHeadphoneSilent = try #require(saved["auto-headphone-silent"])
+        #expect(autoHeadphoneSilent.status == .ready)
+        #expect(autoHeadphoneSilent.captureWarning == SystemAudioWarning.savedSilenceMessage)
+
         // Capture warning survives clearing `error` (as transcription does) and splitting.
         let updated = try await store.update(empty.id) {
             $0.error = nil
@@ -302,13 +313,14 @@ import Testing
     private func writeSession(
         id: String, paths: Paths, options: CaptureOptions = CaptureOptions(title: "Synthetic meeting"),
         startedAt: String? = nil, systemTone: SystemTrackFixture = .missing,
-        captureWarning: String? = nil
+        captureWarning: String? = nil, systemAudioActivated: Bool = false
     ) throws {
         let directory = paths.recordingsDirectory.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let state = RecordingSessionState(
             id: id, status: .stopped, elapsed: 1, error: nil,
-            captureWarning: captureWarning, options: options, startedAt: startedAt
+            captureWarning: captureWarning, systemAudioActivated: systemAudioActivated,
+            options: options, startedAt: startedAt
         )
         try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("session.json"))
         let writer = try PCMWriter(url: directory.appendingPathComponent("microphone.wav"))
