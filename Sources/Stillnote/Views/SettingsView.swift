@@ -95,6 +95,8 @@ struct SettingsView: View {
         case .people:
             // People fills the pane with its own scrolling list rather than scrolling as a page.
             PeopleSettingsPage()
+                // Keep the editor's minimum height at narrow widths from inflating both split columns.
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
                 .padding(.horizontal, 28)
                 .padding(.top, 4)
                 .padding(.bottom, 24)
