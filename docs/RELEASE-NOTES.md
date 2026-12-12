@@ -2,6 +2,23 @@
 
 Local meeting recording and transcription for **Apple silicon Macs running macOS 15 or newer**.
 
+## What's new in 0.17.0
+
+- **System audio is recorded by default:** New recordings now include sound from other apps as well
+  as your microphone, so calls heard through headphones keep the remote voices. This includes
+  notification sounds. Change the default in **Settings → Record**, or press **⌘R** to choose
+  microphone only for one recording.
+- **Warnings when playback is missing:** A notice appears after ten seconds without audible system
+  audio. If the whole system track is silent, your microphone audio is still saved and the meeting
+  shows a dismissible warning.
+- **More reliable capture:** Speech in only one stereo channel is kept, and stopping from the macOS
+  recording controls leaves the recording ready to save.
+- **Responsive while saving:** The window and menu bar no longer stall when a long recording stops.
+- **Simpler menu bar menu:** **Pause** and **Stop** come first while recording, and items no longer
+  shift as the timer ticks. Elapsed time is on the recording page.
+- **Settings polish:** The Settings sidebar matches the library's, and pages no longer scroll over
+  their title.
+
 ## What's new in 0.16.1
 
 - **One transcript view for every meeting:** Choose **Lyrics** or **Reader** once in
@@ -153,6 +170,13 @@ still asks for consent, as `stillnote summarize <id> --allow-remote`.
 
 To let a coding agent drive it, install the published skill with
 `npx skills add jxu-dev-c/Stillnote`.
+
+## Upgrading from 0.16.1
+
+Existing meetings, tags, settings, downloaded models, and capture permissions are preserved.
+
+**Changed:** new recordings include system audio by default. To keep recording only your
+microphone, turn off **Include system audio by default** in **Settings → Record**.
 
 ## Upgrading from 0.14.0
 

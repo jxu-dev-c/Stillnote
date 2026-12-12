@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.17.0
+
+- Include system audio in new recordings by default, so calls heard through headphones keep the
+  remote voices. This applies after updating to **New Meeting**, the menu bar, meeting reminders,
+  and **⌘R**, and captures sound from other apps, including notifications. Change the default in
+  **Settings → Record**, or override it for one recording with **⌘R**.
+- Warn when system audio is missing. A live notice appears after ten seconds without audible
+  playback, and a recording saved with a silent or missing system track keeps its microphone audio
+  and shows a dismissible warning, also reported by `stillnote record stop`.
+- Keep speech that plays in only one stereo channel, and save the recording instead of restarting
+  capture when it is stopped from the macOS recording controls.
+- Keep the window and menu bar responsive while a recording is saved; audio is now mixed off the
+  main thread.
+- Simplify the menu bar menu while recording: **Pause** and **Stop** come first and the timer row is
+  gone, so items no longer shift under the pointer. Elapsed time stays on the recording page.
+- Match the Settings sidebar to the library's, and stop Settings pages scrolling over their title.
+
 ## 0.16.1
 
 - Choose **Lyrics** or **Reader** once for every meeting in **Settings → Transcribe → Transcript
