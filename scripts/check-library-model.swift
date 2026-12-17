@@ -46,6 +46,27 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         // Keep this unsigned, rebuilt-every-run binary away from the login Keychain.
         setenv("STILLNOTE_DISABLE_KEYCHAIN", "1", 1)
         let paths = Paths(dataDirectory: root, modelDirectory: root.appendingPathComponent("models"))
+        // A brand-new library gets setup once, even if setup spans several launches.
+        let firstRun = AppModel()
+        await firstRun.load()
+        require(firstRun.isReady && firstRun.setupStep == .welcome)
+        firstRun.showSetup(.transcribe)
+        await firstRun.shutdown()
+        let resumed = AppModel()
+        await resumed.load()
+        require(resumed.setupStep == .transcribe)
+        resumed.showSetup(nil)
+        await resumed.shutdown()
+        let skipped = AppModel()
+        await skipped.load()
+        require(skipped.isReady && skipped.setupStep == nil && skipped.meetings.isEmpty)
+        // Help can replay setup without changing settings by itself.
+        let original = skipped.settings
+        skipped.showSetup(.welcome)
+        skipped.showSetup(.summary)
+        require(skipped.setupStep == .summary && skipped.settings == original)
+        skipped.showSetup(nil)
+        await skipped.shutdown()
         let store = try Store(paths: paths)
         for id in ["a", "b"] {
             var m = Meeting(id: id, title: "Meeting \(id)", audioName: "synthetic.wav", language: "en", speakerCount: nil, duration: 60)
@@ -63,8 +84,12 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.recordingMenuStatus == nil)
         await model.load()
         FileHandle.standardError.write(Data("startup: \(model.startupError ?? "ready")\n".utf8))
-        require(model.isReady && model.meetings.count == 2)
+        require(model.isReady && model.meetings.count == 2 && model.setupStep == nil)
         require(model.selectedMeeting == nil)
+        model.selectSummaryProvider(.claudeCode)
+        require(model.settings.summary.provider == .claudeCode)
+        require(model.settings.summary.model == SummaryProvider.claudeCode.defaultModel)
+        model.selectSummaryProvider(.codex)
         await model.loadDetail("a")
         require(model.selectedMeeting?.segments.first?.text == "Transcript a")
         let revision = model.meetingSearchRevision
@@ -113,6 +138,8 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         await model.recorder.recover()
         require(model.canDeleteRecording)
         require(model.recordingMenuStatus == .stopped)
+        model.showSetup(.welcome)
+        require(model.setupStep == nil) // Never cover the recovery controls.
         let deleted = await model.deleteRecording()
         require(deleted?.id == "deleted" && model.recorder.session == nil)
         require(model.libraryItem("deleted") == nil)
@@ -153,7 +180,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(persistedCleanup.sensitivity == .aggressive)
         try await checkPeopleLayout(model)
         await model.shutdown()
-        print("PASS: metadata-only load, on-demand detail, background search, CLI edits to unopened meetings, revisions, rapid selection, edit refresh, eviction, deletion, missing detail, and deleting or discarding a recording")
+        print("PASS: first-run and resumed setup, settings, metadata-only load, on-demand detail, background search, CLI edits to unopened meetings, revisions, rapid selection, edit refresh, eviction, deletion, missing detail, and deleting or discarding a recording")
     }
 
     /// A selected profile used to make the split view taller than the Settings window,

@@ -5,6 +5,9 @@ Recordings, transcripts, notes, speaker contacts, and summaries are stored local
 the Mac account and backups accordingly. Deleting a meeting removes its database record
 and associated media, but does not erase backups or guarantee forensic erasure.
 
+The setup preview uses a fictional conversation. Granting access does not start a
+recording. The speech model downloads only when you choose **Download**.
+
 When you start a recording, Stillnote includes the microphone and system audio by default.
 System audio can include calls, notifications and playback from other apps. To record only
 the microphone, turn off **Include system audio by default** in **Settings → Record** or
@@ -13,11 +16,11 @@ option, `stillnote record start --no-system-audio`. Screen video requires a sepa
 
 Network activity includes dependency installation, public Hugging Face model downloads,
 page-title and favicon requests for context links, optional summary CLI requests, and optional OpenAI requests for suggested tags.
-Summaries send transcript text and speaker labels to the provider chosen in
+Summaries send transcript text and speaker labels to the provider chosen in setup or
 **Settings → Summarize**; recordings with screen video always include the local video path
 as text. The agent can access that path according to its own configuration and permissions. **Name Meeting** sends the
 meeting's summary, or the opening of its transcript and speaker labels when there is no summary.
-Choosing a provider in Settings is the consent: the window does not ask again for each request. Provider retention and
+Choosing a provider in setup or Settings is the consent: the window does not ask again for each request. Provider retention and
 account policies apply. No cloud transcription fallback is used.
 
 ## Suggested tags (OpenAI)
@@ -45,7 +48,7 @@ links made by voice are ordinary speaker tags and stay until changed.
 
 ## Meeting reminders
 
-Meeting reminders are off until turned on in **Settings → Record**. While they are on,
+Meeting reminders are off until turned on in setup or **Settings → Record**. While they are on,
 Stillnote asks Core Audio which processes are capturing from an input device. It reads only their
 bundle identifiers and never their audio, needs no macOS permission, and saves nothing about what
 it sees. Turning reminders off stops the observation entirely.

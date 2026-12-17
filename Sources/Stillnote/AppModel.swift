@@ -2,6 +2,10 @@ import Foundation
 import Observation
 import StillnoteCore
 
+enum SetupStep: String, CaseIterable {
+    case welcome, record, transcribe, summary, review
+}
+
 /// The app's single source of truth. Background jobs write through the store actor and
 /// hand back the updated meeting, so a job's progress can never overwrite an edit the
 /// user made while it was running.
@@ -20,6 +24,7 @@ final class AppModel {
     private(set) var speakerProfiles: [SpeakerProfile] = []
     /// Sidebar tags in manual order. The workflow lives in AppModel+Tags.swift.
     var tags: [MeetingTag] = []
+    private(set) var setupStep: SetupStep?
     var settingsPage = SettingsPage.record
     var requestedSpeakerProfileID: String?
     var settings = AppSettings()
@@ -95,6 +100,28 @@ final class AppModel {
 
     init() {}
 
+    // MARK: - First run
+
+    private var setupKey: String { "pendingSetup." + paths.databaseURL.standardizedFileURL.path }
+
+    func showSetup(_ step: SetupStep?) {
+        guard isReady, step == nil || !isRecording else { return }
+        setupStep = step
+        // Only an unfinished first run persists. Replaying setup from Help is transient.
+        if UserDefaults.standard.string(forKey: setupKey) != nil {
+            UserDefaults.standard.set(step?.rawValue, forKey: setupKey)
+        }
+    }
+
+    func selectSummaryProvider(_ provider: SummaryProvider) {
+        guard provider != settings.summary.provider else { return }
+        changeSettings {
+            $0.summary.provider = provider
+            $0.summary.model = provider.defaultModel
+            $0.summary.reasoningEffort = $0.summary.reasoningEffort.supported(by: provider)
+        }
+    }
+
     // MARK: - Loading
 
     func load() async {
@@ -110,13 +137,21 @@ final class AppModel {
                 startupStage = "Opening the meeting database…"
                 // Actor initializers run synchronously on their caller. SQLite can
                 // wait for a lock, so constructing Store must also leave the UI thread.
-                let store = try await Task.detached { try Store(paths: paths) }.value
+                // Paths.standard() has already adopted any legacy checkout. Check before
+                // opening SQLite: even an empty pre-existing library belongs to a returning user.
+                let (store, newLibrary) = try await Task.detached {
+                    let isNew = !FileManager.default.fileExists(atPath: paths.databaseURL.path)
+                    return (try Store(paths: paths), isNew)
+                }.value
                 workspace = Workspace(
                     paths: paths,
                     store: store,
                     installer: ModelInstaller(modelDirectory: paths.modelDirectory),
                     recorder: RecordingCoordinator(store: store, paths: paths)
                 )
+                if newLibrary {
+                    UserDefaults.standard.set(SetupStep.welcome.rawValue, forKey: setupKey)
+                }
             }
             startupStage = "Loading meetings and settings…"
             try? await RecordingSplitJournal.recover(paths: paths, store: store)
@@ -135,6 +170,10 @@ final class AppModel {
             startupStage = "Recovering interrupted recordings…"
             await recorder.recover()
             isReady = true
+            if let pending = UserDefaults.standard.string(forKey: setupKey) {
+                // Never cover an interrupted recording or meetings created outside this window.
+                showSetup(isRecording || !meetings.isEmpty ? nil : SetupStep(rawValue: pending))
+            }
             retentionTask = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
