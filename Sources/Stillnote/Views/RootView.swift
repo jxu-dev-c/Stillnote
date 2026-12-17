@@ -26,6 +26,10 @@ struct RootView: View {
                 // The window is shown before any filesystem work, so macOS can present
                 // its folder-access prompt if this copy needs one.
                 starting
+            } else if let step = model.setupStep {
+                OnboardingView(step: step, sheet: $sheet)
+                    .toolbar(removing: .title)
+                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             } else {
                 NavigationSplitView(columnVisibility: $columns) {
                     SidebarView(destination: destination, selection: $selection)
@@ -42,6 +46,12 @@ struct RootView: View {
         .background { WindowBackdrop().ignoresSafeArea() }
         .environment(feedback)
         .task(id: selection) { await model.loadDetail(selection == RecordingSelection.id ? nil : selection) }
+        .onChange(of: sheet) {
+            if sheet != nil, model.setupStep != nil {
+                destination.wrappedValue = .all
+                model.showSetup(nil)
+            }
+        }
         .onChange(of: model.meetings.count) { _, _ in
             if let selection, selection != RecordingSelection.id, model.libraryItem(selection) == nil {
                 self.selection = nil
@@ -51,6 +61,7 @@ struct RootView: View {
         // The window shows a recording wherever it began.
         .onChange(of: model.isReady ? model.recorder.session?.id : nil, initial: true) { _, sessionID in
             if sessionID != nil {
+                if model.setupStep != nil { model.showSetup(nil) }
                 if sheet == .record { sheet = nil }
                 if destination.wrappedValue == .calendar || !destination.wrappedValue.showsRecording {
                     destination.wrappedValue = .all

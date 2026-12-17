@@ -16,6 +16,7 @@ struct StillnoteApp: App {
     /// opening another. The menu bar extra keeps the app running once it is closed.
     static let mainWindowID = "main"
 
+    @Environment(\.openWindow) private var openWindow
     @State private var model = AppModel()
     @State private var sheet: RootSheet?
 
@@ -39,6 +40,12 @@ struct StillnoteApp: App {
                     .disabled(!model.isReady)
             }
             CommandGroup(replacing: .help) {
+                Button("Set Up Stillnote…") {
+                    if model.setupStep == nil { model.showSetup(.welcome) }
+                    openWindow(id: Self.mainWindowID)
+                }
+                .disabled(!model.isReady || model.isRecording || sheet != nil)
+                Divider()
                 Link("MOSS speech model", destination: URL(string: "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize")!)
             }
         }

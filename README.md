@@ -50,9 +50,11 @@ Open Stillnote from Applications. The app is signed with Stillnote's own certifi
 Apple-notarized; if macOS blocks its first launch, use [Open Anyway in Privacy & Security](https://support.apple.com/en-gb/102445).
 If that fails or the icon keeps bouncing, follow the self-signing steps below.
 
-In **Settings**, download the speech model once (about 1.3 GB). Grant microphone
-and screen/system audio permissions when prompted. For AI summaries, install and
-sign in to the Codex or Claude Code CLI, then select it in Settings.
+A new library opens a guided setup. Choose what to record, grant microphone and
+screen/system audio access, and download the local speech model (about 1.3 GB).
+For optional AI summaries, install and sign in to the Codex or Claude Code CLI.
+You can skip setup, change individual choices in **Settings**, or run it again
+from **Help → Set Up Stillnote…**. Existing libraries open as usual.
 
 New meetings record your microphone and audio from other apps by default, including
 remote voices on headphones and notification sounds. Change the default in **Settings → Record**
