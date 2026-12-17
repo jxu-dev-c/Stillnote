@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
-# Regenerate the committed macOS icon after changing Resources/AppIcon/AppIcon.png.
+# Compile a single Icon Composer source for macOS 26 and the macOS 15 fallback.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+icon="$PWD/Resources/AppIcon/AppIcon.icon"
+output="${1:-build/icon}"
+mkdir -p "$output"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-iconset="$work/AppIcon.iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" Resources/AppIcon/AppIcon.png \
-    --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  retina=$((size * 2))
-  sips -z "$retina" "$retina" Resources/AppIcon/AppIcon.png \
-    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil --convert icns "$iconset" --output Resources/AppIcon.icns
-echo 'Built Resources/AppIcon.icns'
+xcrun actool "$icon" --app-icon AppIcon --compile "$work" \
+  --platform macosx --target-device mac \
+  --minimum-deployment-target "$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)" \
+  --output-partial-info-plist "$work/Info.plist" --output-format human-readable-text --warnings --errors
+# The menu bar needs the same mark without the background or system mask.
+cp "$work/AppIcon.icns" "$work/Assets.car" "$icon/Assets/StillnoteTemplate.svg" "$output/"

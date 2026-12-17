@@ -15,6 +15,10 @@ extension AppModel {
 struct MenuBarLabel: View {
     @Environment(AppModel.self) private var model
 
+    // A bare SwiftPM run has no app bundle or template image.
+    private static let idleIcon = NSImage(named: "StillnoteTemplate").map(Image.init(nsImage:))
+        ?? Image(systemName: "waveform")
+
     var body: some View {
         switch model.recordingMenuStatus {
         case .starting, .recording:
@@ -33,7 +37,7 @@ struct MenuBarLabel: View {
             Image(systemName: "exclamationmark.triangle")
                 .accessibilityLabel("Stillnote, needs attention")
         case nil:
-            Image(systemName: "waveform")
+            Self.idleIcon
                 .accessibilityLabel("Stillnote")
         }
     }

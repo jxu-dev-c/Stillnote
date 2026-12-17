@@ -24,7 +24,7 @@ contents="$app/Contents"
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Helpers"
 cp Resources/Info.plist "$contents/Info.plist"
-cp Resources/AppIcon.icns "$contents/Resources/AppIcon.icns"
+./scripts/build-icon.sh "$contents/Resources"
 cp "$bin/Stillnote" "$contents/MacOS/Stillnote"
 cp "$bin/StillnoteSpeechWorker" "$contents/MacOS/StillnoteSpeechWorker"
 # The command-line interface ships under its command name, in Helpers rather than MacOS: the
