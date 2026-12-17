@@ -35,7 +35,7 @@ done
 # so assert the two are genuinely different executables.
 [[ "$(shasum -a 256 <"$app/Contents/MacOS/Stillnote")" != "$(shasum -a 256 <"$app/Contents/Helpers/stillnote")" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" == "$version" ]]
-for resource in AppIcon.icns speech_models.json LICENSE THIRD_PARTY_NOTICES.md; do
+for resource in AppIcon.icns Assets.car StillnoteTemplate.svg speech_models.json LICENSE THIRD_PARTY_NOTICES.md; do
   test -s "$app/Contents/Resources/$resource"
 done
 echo "Verified build/candidate for $version"
