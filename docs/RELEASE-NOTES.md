@@ -2,6 +2,15 @@
 
 Local meeting recording and transcription for **Apple silicon Macs running macOS 15 or newer**.
 
+## What's new in 0.18.0
+
+- **Guided setup:** Switch between the transcript and summary of a conversation about a team
+  offsite. Choose what to record, grant access, download the speech model, and set up optional
+  summaries. You can skip setup or pick up where you left off if you quit. When you're ready,
+  start a recording or import an audio file.
+- **New icon:** Look for the waveform S in the Dock and in the menu bar when you're not recording.
+- **People settings:** Editing a person no longer stretches the Settings window.
+
 ## What's new in 0.17.0
 
 - **System audio is recorded by default:** New recordings now include sound from other apps as well
@@ -171,6 +180,11 @@ still asks for consent, as `stillnote summarize <id> --allow-remote`.
 To let a coding agent drive it, install the published skill with
 `npx skills add jxu-dev-c/Stillnote`.
 
+## Upgrading from 0.17.0
+
+Your existing library opens as usual. You don't need to repeat setup or download the speech
+model again. To try the new walkthrough, choose **Help → Set Up Stillnote…**.
+
 ## Upgrading from 0.16.1
 
 Existing meetings, tags, settings, downloaded models, and capture permissions are preserved.
@@ -285,7 +299,7 @@ brew install jxu-dev-c/stillnote/stillnote
 ```
 
 Homebrew installs the app with its native speech engine. Open Stillnote from
-Applications, then download the speech model once in Settings (about 1.3 GB).
+Applications, then download the speech model once during setup or in Settings (about 1.3 GB).
 Recording and transcription work offline after that download.
 
 For a manual app download, extract `Stillnote-@VERSION@-macos-arm64.zip`, move
@@ -379,10 +393,10 @@ remove `stillnote-runtime`. Neither operation deletes meetings, settings, or mod
 
 - First launch may require approval in macOS Privacy & Security.
 - Updating from 0.11.0 or earlier asks for capture permissions one last time.
-- Speech models are downloaded separately in Settings.
+- Download the speech model separately during setup or in Settings.
 - Optional AI summaries use your configured Codex or Claude Code CLI with its own
-  permissions, and send transcript text, notes, and context links to the provider chosen in
-  Settings.
+  permissions, and send transcript text, notes, and context links to the provider chosen during
+  setup or in Settings.
 - Optional tag suggestions use your own OpenAI API key and send the meeting's title, summary or
   transcript opening, and your tag names to OpenAI.
 - The `stillnote` command reads meetings whether or not the app is open, but changing data and

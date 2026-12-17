@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0
+
+- Guide new users through recording permissions, the local speech model, and optional summaries.
+  Setup resumes if you quit partway through. Open **Help → Set Up Stillnote…** to run it again.
+- Use a new waveform S for the app icon and the idle menu bar icon.
+- Keep **Settings → People** from stretching the window when you edit a person.
+
 ## 0.17.0
 
 - Include system audio in new recordings by default, so calls heard through headphones keep the
