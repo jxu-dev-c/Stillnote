@@ -68,7 +68,7 @@ struct OnboardingView: View {
                 Button("Skip Setup") { model.showSetup(nil) }
                     .buttonStyle(.settingsLink)
                     .keyboardShortcut(.cancelAction)
-                    .help("Keep your choices and open the library. Return from the Help menu.")
+                    .help("Your choices will be saved. You can finish setup later from the Help menu.")
             }
         }
         .frame(height: 28)
@@ -78,19 +78,19 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 20) {
             switch step {
             case .welcome:
-                heading("Welcome to Stillnote", "Turn conversations into searchable meeting notes. Choose how Stillnote works on your Mac.")
+                heading("Welcome to Stillnote", "Kai and Mia are planning a team offsite. Open Summary on the left to see who’s buying the tickets.")
                 steps
             case .record:
-                heading("Choose your audio", "Your microphone is always included. Screen video stays off unless you choose it for a recording.")
+                heading("What gets recorded?", "Stillnote records your mic. When you start a recording, you can choose to record your screen too.")
                 recording
             case .transcribe:
-                heading("Transcribe on your Mac", "Download the speech model once for offline transcripts and speaker labels. Your audio stays on this Mac.")
+                heading("Transcribe on your Mac", "Download the speech model once to see who said what, even offline. Your audio stays on your Mac.")
                 transcription
             case .summary:
-                heading("Choose a summary agent", "Summaries are optional. When you summarize or name a meeting, Stillnote sends meeting text to this provider without asking again.")
+                heading("Summaries are optional", "When you ask for a summary or title, Stillnote sends the meeting text to \(provider.label) without a second prompt.")
                 summaries
             case .review:
-                heading("Your meeting setup", "Select a step to make changes. You can run setup again from Help → Set Up Stillnote.")
+                heading("Review your setup", "Click a row to change it. You can come back anytime from Help → Set Up Stillnote…")
                 steps
                 HStack {
                     Button("New Recording…") { sheet = .record }
@@ -167,12 +167,12 @@ struct OnboardingView: View {
 
     private var steps: some View {
         SettingsCard {
-            shortcut(.record, .record, "Record", "Pick audio sources and grant access.",
+            shortcut(.record, .record, "Record", "Choose what to record on calls.",
                      permissions?.granted == true
                      ? (model.settings.includeSystemAudio ? "Microphone and system audio" : "Microphone only")
                      : "Recording access needed")
-            shortcut(.transcribe, .transcribe, "Transcribe", "Set up private, on-device transcripts.", speechState)
-            shortcut(.summary, .summarize, "Summarize", "Choose an optional AI provider.", agentState)
+            shortcut(.transcribe, .transcribe, "Transcribe", "Read the conversation without uploading the audio.", speechState)
+            shortcut(.summary, .summarize, "Summarize", "Use AI to pull out decisions and next steps.", agentState)
         }
     }
 
@@ -208,11 +208,11 @@ struct OnboardingView: View {
         VStack(spacing: 12) {
             SettingsCard {
                 SettingsRow("Include system audio", caption: model.settings.includeSystemAudio
-                            ? "Includes remote voices and notifications."
-                            : "You’ll miss voices in your headphones.") {
+                            ? "Record callers and notification sounds, too."
+                            : "With headphones, you’ll record only your side of the call.") {
                     recordingSwitch("Include system audio", model.setting(\.includeSystemAudio))
                 }
-                SettingsRow("Offer to record", caption: "Ask when a meeting app uses the mic.") {
+                SettingsRow("Offer to record", caption: "Show a reminder when a call uses your mic.") {
                     recordingSwitch("Offer to record", model.setting(\.meetingReminders.enabled))
                 }
             }
@@ -252,13 +252,13 @@ struct OnboardingView: View {
     }
 
     private var permissionDetail: String {
-        if permissions?.granted == true { return "Microphone and Screen & System Audio Recording are allowed." }
+        if permissions?.granted == true { return "Stillnote can record your mic and audio from other apps." }
         if needsSettings {
             return permissions?.microphone == .authorized
-                ? "Allow Screen & System Audio Recording. macOS may ask you to reopen Stillnote."
-                : "Allow Microphone in Privacy & Security, then return here."
+                ? "Turn on Screen & System Audio Recording for Stillnote. You may need to reopen the app."
+                : "Turn on Microphone for Stillnote in Privacy & Security, then come back here."
         }
-        return "macOS needs Microphone and Screen & System Audio Recording access, even for mic-only capture."
+        return "Even for mic-only recordings, macOS requires access to Microphone and Screen & System Audio Recording."
     }
 
     private func checkPermissions() {
@@ -277,11 +277,11 @@ struct OnboardingView: View {
 
     private var speechState: String {
         let speech = model.speech
-        if speech == .unknown { return "Checking speech model…" }
+        if speech == .unknown { return "Checking your speech model…" }
         if speech.installing { return "Downloading · \(Int(speech.progress))%" }
-        if !speech.runtimeReady { return "Speech engine needs repair" }
-        if speech.error != nil { return "Download failed · try again" }
-        return speech.ready ? "\(speech.modelName) · Ready on this Mac" : "Speech model not downloaded"
+        if !speech.runtimeReady { return "Reinstall Stillnote to repair the speech engine." }
+        if speech.error != nil { return "The download failed. Open Transcribe to try again." }
+        return speech.ready ? "\(speech.modelName) is ready on this Mac." : "Download the speech model to get transcripts."
     }
 
     private var transcription: some View {
@@ -310,7 +310,7 @@ struct OnboardingView: View {
                 } else if speech != .unknown, !speech.runtimeReady {
                     SettingsNotice(text: SpeechWorkerLocator.repairMessage).padding(12)
                 } else if speech.installing {
-                    SettingsCaption("You can continue while it downloads.").padding(12)
+                    SettingsCaption("You can finish setup while the model downloads.").padding(12)
                 }
             }
             SettingsCard {
@@ -320,13 +320,21 @@ struct OnboardingView: View {
                     }
                     .labelsHidden().fixedSize()
                 }
-                SettingsRow("Mode", caption: model.settings.transcription.mode.detail) {
+                SettingsRow("Mode", caption: modeDescription) {
                     Picker("Mode", selection: model.setting(\.transcription.mode)) {
                         ForEach(TranscriptionMode.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                     .labelsHidden().fixedSize()
                 }
             }
+        }
+    }
+
+    private var modeDescription: String {
+        switch model.settings.transcription.mode {
+        case .quality: "Uses more memory to better recognize words and speakers."
+        case .balanced: "Uses less memory. A few words may come out differently."
+        case .lowMemory: "Uses the least memory. Check the transcript and speaker labels for mistakes."
         }
     }
 
@@ -345,8 +353,8 @@ struct OnboardingView: View {
                     .labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
                 SettingsRow(agentState, caption: agent?.installed == true
-                            ? "Sign in with \(provider.command) in Terminal. Stillnote uses that session."
-                            : "Install the \(provider.command) CLI and sign in from Terminal, then check again.") {
+                            ? "Open Terminal, run \(provider.command), and sign in if prompted."
+                            : "Follow the guide below to install \(provider.command) and sign in. Then check again.") {
                     checkAgain
                 }
             }
@@ -359,7 +367,7 @@ struct OnboardingView: View {
                 }
             }
             .buttonStyle(.settingsLink)
-            SettingsCaption("You can record and transcribe without an agent. Change the provider or model in Settings → Summarize.")
+            SettingsCaption("You can record and transcribe without signing in. Set up summaries later in Settings → Summarize.")
         }
     }
 

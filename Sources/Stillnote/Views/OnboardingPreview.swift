@@ -92,10 +92,10 @@ struct MeetingPreview: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Sample meeting")
+                    Text("Kai and Mia")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(DS.text2)
-                    Text("Design review")
+                    Text("Team offsite")
                         .font(.system(size: 21, weight: .semibold))
                         .letterSpacing(-0.025, size: 21)
                 }
@@ -112,18 +112,18 @@ struct MeetingPreview: View {
                 SampleWave(color: DS.wave, active: true).frame(height: 48)
                 Hairline()
                 if part == .transcript {
-                    quote("Kai", "Can we launch on Friday?", .purple)
-                    quote("Mia", "Yes! I’ll send the invite.", .blue)
+                    quote("Kai", "Can we catch the 9:30 ferry?", .purple)
+                    quote("Mia", "Yep. I’ll grab the tickets.", .blue)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Decision").font(SettingsMetrics.headingFont).foregroundStyle(DS.text2)
-                        Text("Launch on Friday.").font(.system(size: 16, weight: .medium))
+                        Text("Take the 9:30 ferry.").font(.system(size: 16, weight: .medium))
                     }
                     Button { done.toggle() } label: {
                         HStack(spacing: 9) {
                             Icon(done ? .checkCircle : .circle, size: 19)
                                 .foregroundStyle(done ? DS.okInk : DS.accentInk)
-                            Text("Mia: Send the invite").strikethrough(done)
+                            Text("Mia: Buy the ferry tickets").strikethrough(done)
                         }
                         .font(.system(size: 14, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,7 +174,7 @@ struct MeetingPreview: View {
             switch part {
             case .audio:
                 Icon(.microphone, size: 16).foregroundStyle(DS.record)
-                Text(systemAudio ? "Mic + system" : "Mic only")
+                Text(systemAudio ? "Mic + Mac audio" : "Mic only")
             case .transcript:
                 Icon(.voice, size: 16).foregroundStyle(DS.accentInk)
                 Text("2 speakers")
@@ -217,7 +217,7 @@ struct MeetingPreview: View {
         .padding(3)
         .background(DS.segment, in: Capsule())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Explore the sample meeting")
+        .accessibilityLabel("Explore Kai and Mia’s offsite plans")
     }
 }
 
