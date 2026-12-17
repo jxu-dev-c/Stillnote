@@ -210,10 +210,10 @@ struct OnboardingView: View {
                 SettingsRow("Include system audio", caption: model.settings.includeSystemAudio
                             ? "Includes remote voices and notifications."
                             : "You’ll miss voices in your headphones.") {
-                    SettingsSwitch("Include system audio", isOn: model.setting(\.includeSystemAudio))
+                    recordingSwitch("Include system audio", model.setting(\.includeSystemAudio))
                 }
                 SettingsRow("Offer to record", caption: "Ask when a meeting app uses the mic.") {
-                    SettingsSwitch("Offer to record", isOn: model.setting(\.meetingReminders.enabled))
+                    recordingSwitch("Offer to record", model.setting(\.meetingReminders.enabled))
                 }
             }
             SettingsCard {
@@ -238,6 +238,13 @@ struct OnboardingView: View {
                 }
             }
         }
+    }
+
+    /// AppKit desaturates the native switch when the window loses focus, including
+    /// during a permission prompt. Keep the on-state blue without replacing the control.
+    private func recordingSwitch(_ title: String, _ isOn: Binding<Bool>) -> some View {
+        SettingsSwitch(title, isOn: isOn)
+            .background(isOn.wrappedValue ? DS.accent : .clear, in: .capsule)
     }
 
     private var needsSettings: Bool {
