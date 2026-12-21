@@ -163,6 +163,20 @@ extension ModelCheck {
         await model.edit(id) { $0.status = .transcribing }
         require(try await send(delete + ["--yes"], to: model).code == .busy)
         await model.edit(id) { $0.status = .ready }
+        // A store failure must be distinguishable from a successful archive, even for an
+        // unselected meeting. Exercise both failing update and failing archive transactions.
+        var database: OpaquePointer?
+        require(sqlite3_open(model.paths.databaseURL.path, &database) == SQLITE_OK)
+        defer { sqlite3_close(database) }
+        func sql(_ text: String) { require(sqlite3_exec(database, text, nil, nil, nil) == SQLITE_OK) }
+        sql("CREATE TRIGGER reject_edit BEFORE UPDATE ON meetings BEGIN SELECT RAISE(ABORT, 'synthetic edit failure'); END")
+        require(try await send(["meeting", "rename", id, "--title", "Unexpected"], to: model).code == .failed)
+        sql("DROP TRIGGER reject_edit")
+        sql("CREATE TRIGGER reject_archive BEFORE INSERT ON deleted_meetings BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END")
+        require(try await send(delete + ["--yes"], to: model).code == .failed)
+        sql("DROP TRIGGER reject_archive")
+        require(model.libraryItem(id)?.title == "Test import" && !model.recentlyDeleted.contains { $0.id == id })
+        model.alertMessage = nil
         for selected in [false, true] {
             await model.loadDetail(selected ? id : "a")
             let archived = try await send(delete + ["--yes"], to: model)
@@ -264,7 +278,9 @@ extension ModelCheck {
             esac
             previous="$argument"
         done
-        if [[ "$model" == "first-model" && "$effort" == 'model_reasoning_effort="minimal"' && -n "$response" ]]; then
+        if [[ "$model" == "title-model" && -n "$response" ]]; then
+            printf '%s' '{"title":"Late provider title"}' > "$response"
+        elif [[ "$model" == "first-model" && "$effort" == 'model_reasoning_effort="minimal"' && -n "$response" ]]; then
             printf '%s' '{"overview":"First","key_points":[],"decisions":[],"action_items":[]}' > "$response"
         elif [[ "$model" == "second-model" && "$effort" == "max" && -z "$response" ]]; then
             printf '%s' '{"is_error":false,"structured_output":{"overview":"Second","key_points":[],"decisions":[],"action_items":[]}}'
@@ -322,6 +338,31 @@ extension ModelCheck {
         require(failed.isSuccess)
         let final = try await finished("b")
         require(final.status == .error && final.error?.contains("42") == true && final.summary == b.summary)
+
+        // Hold a real CLI mutation across an await and race the UI's validated title edit.
+        settings.summary = SummarySettings(provider: .codex, model: "title-model", concurrency: 1)
+        require(await model.saveSettings(settings))
+        let namingGate = AsyncStream<Void>.makeStream()
+        let reservation = Task {
+            await model.agentJobs.run { for await _ in namingGate.stream { break } }
+        }
+        let namingDeadline = ContinuousClock.now + .seconds(5)
+        while await model.agentJobs.running == 0, ContinuousClock.now < namingDeadline { await Task.yield() }
+        let naming = Task { try await send(["name", "a", "--allow-remote"], to: model) }
+        while await model.agentJobs.waiting == 0, ContinuousClock.now < namingDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        require(await model.agentJobs.waiting == 1)
+        for read in [["status"], ["record", "status"], ["list"], ["show", "a"]] {
+            require(try await send(read, to: model).isSuccess)
+        }
+        try await model.renameMeeting("a", title: "User edit during naming")
+        namingGate.continuation.finish()
+        await reservation.value
+        let rejected = try await naming.value
+        require(rejected.code == .failed && rejected.message.contains("newer title was kept"))
+        let untouched = try await model.store.get("a")
+        require(untouched.title == "User edit during naming" && !untouched.automaticTitle)
         require(await model.saveSettings(initial))
     }
 }

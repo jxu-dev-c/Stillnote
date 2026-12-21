@@ -485,6 +485,29 @@ private func scratchDirectory() throws -> URL {
         #expect(size == CGSize(width: 320, height: 240))
     }
 
+    @Test func importRequiresAnAudioTrackAndKeepsMovieAsAudioSource() async throws {
+        let paths = try temporaryPaths()
+        let directory = paths.dataDirectory.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try Store(paths: paths)
+        let video = directory.appendingPathComponent("silent.mp4")
+        let sound = directory.appendingPathComponent("sound.wav")
+        let movie = directory.appendingPathComponent("With audio.mp4")
+        try await writeSilentVideo(to: video, seconds: 2)
+        await #expect(throws: SpeechError.self) {
+            try await RecordingImport.save(from: video, title: "", language: "auto", speakerCount: nil, store: store)
+        }
+        try writeTone(to: sound, seconds: 2)
+        try await VideoMuxer.mux(screen: video, audio: sound, to: movie)
+        let imported = try await RecordingImport.save(from: movie, title: "A movie", language: "auto",
+                                                      speakerCount: nil, store: store)
+        #expect(imported.source == .import && !imported.hasVideo && !imported.automaticTitle)
+        #expect(imported.audioName == "With audio.mp4" && imported.duration > 1.5)
+        #expect(try Data(contentsOf: movie) == Data(contentsOf: paths.audioURL(imported.id)))
+        #expect(!FileManager.default.fileExists(atPath: paths.videoURL(imported.id).path))
+        #expect(try await store.list().count == 1)
+    }
+
     @Test func refusesAScreenFileWithoutVideo() async throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

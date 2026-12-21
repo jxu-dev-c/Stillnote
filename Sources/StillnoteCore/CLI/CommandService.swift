@@ -9,14 +9,14 @@ public final class CommandService: @unchecked Sendable {
 
     private let listener: CommandListener
     private let handler: Handler
-    private let capacity: DispatchSemaphore
-    private let lock = NSLock()
+    private let maximumConnections: Int
+    private let lock = NSCondition()
     private var stopped = false
     private var clients: [ObjectIdentifier: (CommandConnection, Task<Void, Never>)] = [:]
 
     public init(path: String, maximumConnections: Int = 8, handler: @escaping Handler) throws {
         listener = try CommandListener(path: path)
-        capacity = DispatchSemaphore(value: max(1, maximumConnections))
+        self.maximumConnections = max(1, maximumConnections)
         self.handler = handler
         DispatchQueue.global(qos: .utility).async { self.acceptClients() }
     }
@@ -27,28 +27,32 @@ public final class CommandService: @unchecked Sendable {
         let tasks = lock.withLock { () -> [Task<Void, Never>] in
             guard !stopped else { return [] }
             stopped = true
+            lock.broadcast()
             // Wake blocked reads/writes. Only the serving task closes its descriptor, after
             // removal under the same lock, so shutdown cannot race descriptor reuse.
             for (connection, _) in clients.values { connection.interrupt() }
             return clients.values.map(\.1)
         }
         listener.close()
-        capacity.signal()
         for task in tasks { task.cancel() }
     }
 
     private func acceptClients() {
-        while true {
-            capacity.wait()
-            guard !lock.withLock({ stopped }), let connection = listener.accept() else { return }
+        while lock.withLock({
+            while !stopped && clients.count >= maximumConnections { lock.wait() }
+            return !stopped
+        }) {
+            guard let connection = listener.accept() else { return }
             let id = ObjectIdentifier(connection)
             lock.withLock {
                 guard !stopped else { connection.close(); return }
                 let task = Task.detached(priority: .utility) { [self] in
                     await serve(connection)
-                    lock.withLock { clients[id] = nil }
+                    lock.withLock {
+                        clients[id] = nil
+                        lock.signal()
+                    }
                     connection.close()
-                    capacity.signal()
                 }
                 clients[id] = (connection, task)
             }

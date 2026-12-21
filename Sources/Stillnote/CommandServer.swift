@@ -18,6 +18,8 @@ final class CommandServer {
 
     var socketPath: String? { service?.path }
 
+    deinit { service?.stop() }
+
     /// Called once the app has a store and a recorder; commands that arrive before then are
     /// refused rather than reaching a half-built workspace.
     func start(model: AppModel) {

@@ -100,11 +100,12 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.meetingSearchRevision > revision)
         let matches = try await model.searchMeetings("renamed")
         require(matches == ["b"])
-        let request = CLIRequest(command: ["transcript", "set"], positionals: ["b"],
-                                 values: ["segment": "1", "text": "Corrected through CLI"])
-        let response = try await Task.detached {
-            try CommandClient.send(request, to: paths.commandSocketURL.path, timeout: 10)
-        }.value
+        let found = try await send(["search", "Transcript b", "--in", "transcript"], to: model)
+        guard let hit = try found.payload?.decoded(SearchPayload.self).results.first,
+              let segmentID = hit.hits.first?.segmentID else { preconditionFailure("No addressable transcript hit") }
+        require(hit.id == "b" && segmentID == "1")
+        let response = try await send(["transcript", "set", hit.id, "--segment", segmentID,
+                                       "--text", "Corrected through CLI"], to: model)
         require(response.code == .ok)
         require(model.selectedMeeting?.id == "a")
         let corrected = try await model.searchMeetings("corrected through cli")

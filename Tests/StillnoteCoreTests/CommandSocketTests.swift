@@ -91,6 +91,22 @@ private func serve(
         replacement.close()
     }
 
+    @Test func stoppingDuringAcceptOrAtCapacityReleasesTheSocket() async throws {
+        let path = socketPath()
+        for index in 0..<20 {
+            let service = try CommandService(path: path, maximumConnections: 1) { _ in
+                CLIResponse(message: "ok")
+            }
+            let fd = try stalledClient(path)
+            if index.isMultiple(of: 2) { try await waitUntil { service.activeConnections == 1 } }
+            service.stop()
+            Darwin.close(fd)
+            try await waitUntil { service.activeConnections == 0 }
+        }
+        let listener = try CommandListener(path: path)
+        listener.close()
+    }
+
     @Test func oversizedRepliesFailEvenWhenNewlineArrivesInTheSameRead() throws {
         let path = socketPath()
         let listener = try CommandListener(path: path)
