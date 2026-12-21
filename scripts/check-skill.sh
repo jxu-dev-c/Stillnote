@@ -63,7 +63,7 @@ if ! "$cli" help --json | python3 scripts/lib/check_skill_commands.py skills; th
   status=1
 fi
 
-if ! python3 -m unittest discover -v -s scripts/tests -p 'test_*.py'; then
+if ! STILLNOTE_CLI="$cli" python3 -m unittest discover -v -s scripts/tests -p 'test_*.py'; then
   status=1
 fi
 

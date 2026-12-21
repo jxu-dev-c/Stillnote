@@ -63,7 +63,11 @@ listening once the app quits. Nothing sent over it leaves the machine.
 Anything running as this user — including an AI agent you point at the command — can therefore
 read every meeting, correct transcripts and summaries, and start, stop, or discard a recording,
 which means it can switch on the microphone. Turn the whole interface off in
-**Settings → Command line** to refuse every command. Generating a summary is excluded from that trust:
+**Settings → Command line** to refuse library access and controls. The bundled client checks
+that setting even when no socket is listening, including for status. Help and version use no
+library. Status can diagnose a missing library without creating one. This preference cannot
+restrict other software running as your user from accessing files you own.
+Generating a summary requires separate approval.
 `stillnote summarize` requires an explicit `--allow-remote`, so an agent cannot send a transcript
 to a provider CLI without consent on that command.
 

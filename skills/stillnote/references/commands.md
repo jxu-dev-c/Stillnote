@@ -8,14 +8,14 @@ for the app). `--help` on any command prints its usage instead of running it.
 
 ## Works while Stillnote is closed
 
-These read the library directly, read-only.
+These read the library directly when the command interface is enabled. Help and version need no library.
 
 | Command | Options |
 | --- | --- |
 | `stillnote status` | — |
-| `stillnote list` | `--limit`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
+| `stillnote list` | `--all`, `--limit`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
 | `stillnote show <meeting>` | `--segments`, `--speaker` |
-| `stillnote search <query>` | `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
+| `stillnote search <query>` | `--all`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
 | `stillnote export <meeting>` | `--format md\|txt\|srt\|json`, `--out <path>` |
 | `stillnote summary show <meeting>` | — |
 | `stillnote notes show <meeting>` | — |
@@ -104,7 +104,10 @@ both sides are literal: `$1` stays `$1` and `(a)` matches those three characters
 
 ## Defaults and limits
 
-- `list` returns 50 meetings, `search` 20 matching meetings, unless `--limit` says otherwise.
+- `list` returns 50 meetings, `search` 20 matching meetings, by default. Change the cap
+  with a positive `--limit` or request the whole selection with `--all`. Choose just one.
+  Check `has_more` and `total`. If the 8 MiB socket reply limit is exceeded, narrow the range.
+  Search text previews eight hits per returned meeting. JSON includes every matching passage.
 - `search` snippets show 80 characters around a match; change it with `--context`.
 - Commands wait 60 seconds for the app, except `record stop`, which waits 900: saving mixes both
   audio sources and runs the silence detector over the whole capture; `name`, which waits 660 for

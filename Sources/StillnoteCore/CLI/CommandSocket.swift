@@ -7,6 +7,8 @@ import Foundation
 /// address, and only this macOS user can reach it. The app is the single writer to the store,
 /// so every change the CLI makes arrives through here and the open window updates with it.
 public enum CommandSocket {
+    public static let maximumLineBytes = 8 * 1024 * 1024
+    static let oversized = "The command or reply exceeds 8 MiB. Narrow the selection or request a smaller page."
     /// `sockaddr_un.sun_path` is a fixed 104-byte field on Darwin. A long `STILLNOTE_DATA_DIR`
     /// can overflow it, and silently truncating would point at a different path.
     public static let maximumPathLength = 103
@@ -90,27 +92,39 @@ public final class CommandConnection: @unchecked Sendable {
     }
 
     /// Reads up to the next newline. Returns nil when the peer closed without sending one.
-    public func readLine(limit: Int = 8 * 1024 * 1024) throws -> String? {
+    public func readLine(limit: Int = CommandSocket.maximumLineBytes) throws -> String? {
         while true {
             if let newline = buffer.firstIndex(of: 0x0A) {
                 let line = buffer[buffer.startIndex..<newline]
+                guard line.count <= limit else { throw CLIError.failed(CommandSocket.oversized) }
                 buffer.removeSubrange(buffer.startIndex...newline)
                 return String(decoding: line, as: UTF8.self)
             }
-            guard buffer.count <= limit else { throw CLIError.failed("The command was too large to read.") }
+            guard buffer.count <= limit else { throw CLIError.failed(CommandSocket.oversized) }
             var chunk = [UInt8](repeating: 0, count: 64 * 1024)
             let read = Darwin.read(descriptor, &chunk, chunk.count)
             if read > 0 {
                 buffer.append(contentsOf: chunk[0..<read])
                 continue
             }
-            if read == 0 { return buffer.isEmpty ? nil : String(decoding: buffer, as: UTF8.self) }
+            if read == 0 {
+                guard buffer.isEmpty else { throw CLIError.failed("Incomplete command or reply.") }
+                return nil
+            }
             if errno == EINTR { continue }
             if errno == EAGAIN || errno == EWOULDBLOCK {
                 throw CLIError.failed("Stillnote did not answer in time.")
             }
             throw CLIError.failed("The command connection failed: \(String(cString: strerror(errno))).")
         }
+    }
+
+    public func write(response: CLIResponse) throws {
+        var encoded = try JSONEncoder().encode(response)
+        if encoded.count > CommandSocket.maximumLineBytes {
+            encoded = try JSONEncoder().encode(CLIResponse(code: .failed, message: CommandSocket.oversized))
+        }
+        try write(line: String(decoding: encoded, as: UTF8.self))
     }
 
     public func write(line: String) throws {
@@ -213,6 +227,7 @@ public enum CommandClient {
         defer { connection.close() }
         let encoder = JSONEncoder()
         let encoded = String(decoding: try encoder.encode(request), as: UTF8.self)
+        guard encoded.utf8.count <= CommandSocket.maximumLineBytes else { throw CLIError.failed(CommandSocket.oversized) }
         try connection.write(line: encoded)
         guard let reply = try connection.readLine() else {
             throw CLIError.failed("Stillnote closed the connection without replying.")

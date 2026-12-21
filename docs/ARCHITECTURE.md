@@ -302,7 +302,13 @@ network port: the directory is already `0700` and the socket is `0600`, so only 
 reach it. `AppSettings.cli.enabled` (Settings → Command line) refuses every command when off, because
 the surface can switch on a microphone. Binding is exclusive, so a second instance finds the
 library already served and leaves it alone; a socket file left by a crash or a quit is reclaimed
-only after a connection proves nothing is listening.
+only after a connection proves nothing is listening. Each line is limited to 8 MiB.
+An oversized reply becomes a failure with no partial result. Offline status and reads enforce
+the persisted opt-out. Help and version are local to the client.
+
+List and search report the size of the whole filtered set before taking their first 50 or 20
+meetings respectively. A matching meeting can contain multiple hits and each hit can contain
+multiple occurrences. Text previews eight hits per meeting. JSON preserves all returned hits.
 
 Commands that only read are implemented once, in `CommandRunner`, against `Store`. The app answers
 them from its live store, and the CLI answers them itself — through `Store(readOnly:)`, which

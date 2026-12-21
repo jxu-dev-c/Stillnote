@@ -11,9 +11,15 @@ public enum CommandRunner {
     /// The same code serves both transports: the app calls it with its live store, and the CLI
     /// calls it with a read-only handle when the app is closed.
     public static func read(_ request: CLIRequest, store: Store) async throws -> CLIResponse? {
+        if request.command == ["help"] { return help(request) }
+        // A disabled server leaves no socket. Never mistake that for permission to read the
+        // library directly. Check on each call, including long-lived clients.
+        guard try await store.settings().cli.enabled else {
+            throw CLIError.unavailable("Stillnote's command interface is switched off in Settings → Command line.")
+        }
         switch request.command {
-        case ["help"]:
-            return help(request)
+        case ["status"] where store.readOnly:
+            return try offlineStatus(paths: store.paths, meetings: try await store.list().count)
         case ["list"]:
             return try await list(request, store: store)
         case ["show"]:
@@ -72,13 +78,24 @@ public enum CommandRunner {
         return filter
     }
 
-    static func list(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
+    /// A limit on these commands counts rows *after* matching. Other commands such as
+    /// process --all retain their own selection semantics.
+    static func selection(_ request: CLIRequest, defaultLimit: Int) throws -> (MeetingFilter, Int) {
         var filter = try filter(request)
-        if filter.limit == nil { filter.limit = 50 }
+        guard !request.has("all") || filter.limit == nil else {
+            throw CLIError.usage("Choose either --all or --limit.")
+        }
+        let limit = request.has("all") ? Int.max : filter.limit ?? defaultLimit
+        filter.limit = nil
+        return (filter, limit)
+    }
+
+    static func list(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
+        var (filter, limit) = try selection(request, defaultLimit: 50)
         let tags = try await store.tags()
         if let reference = request.value("tag") { filter.tagID = try TagQuery.resolve(reference, in: tags).id }
         let meetings = MeetingQuery.filter(try await store.list(), filter)
-        let digests = meetings.map { MeetingDigest($0, tags: tags) }
+        let digests = meetings.prefix(limit).map { MeetingDigest($0, tags: tags) }
         var lines: [String]
         if digests.isEmpty {
             lines = ["No meetings match."]
@@ -92,9 +109,9 @@ public enum CommandRunner {
                     + (digest.tags.isEmpty ? "" : "  #" + digest.tags.joined(separator: " #"))
             }
             lines.append("")
-            lines.append("\(digests.count) meeting(s).")
         }
-        return try .success(lines.joined(separator: "\n"), ListPayload(digests))
+        lines.append("Showing \(digests.count) of \(meetings.count) meeting(s).")
+        return try .success(lines.joined(separator: "\n"), ListPayload(digests, total: meetings.count))
     }
 
     static func meeting(_ request: CLIRequest, store: Store) async throws -> Meeting {
@@ -164,13 +181,13 @@ public enum CommandRunner {
 
     static func search(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         guard let query = request.positionals.first else { throw CLIError.usage("Give something to search for.") }
-        var filter = try filter(request)
-        if filter.limit == nil { filter.limit = 20 }
+        let (filter, limit) = try selection(request, defaultLimit: 20)
         let context = try request.integer("context") ?? 80
-        let results = try MeetingQuery.search(
+        let matched = try MeetingQuery.search(
             try await store.list(), query: query, fields: try MeetingQuery.fields(request.value("in")),
             filter: filter, context: context
         )
+        let results = Array(matched.prefix(limit))
         var lines: [String]
         if results.isEmpty {
             lines = ["Nothing matched '\(query)'."]
@@ -187,9 +204,9 @@ public enum CommandRunner {
                 if result.hits.count > 8 { lines.append("  … \(result.hits.count - 8) more in this meeting") }
                 lines.append("")
             }
-            lines.append("\(results.count) meeting(s) matched.")
         }
-        return try .success(lines.joined(separator: "\n"), SearchPayload(query: query, results: results))
+        lines.append("Showing \(results.count) of \(matched.count) matching meeting(s).")
+        return try .success(lines.joined(separator: "\n"), SearchPayload(query: query, results: results, total: matched.count))
     }
 
     static func export(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
@@ -222,15 +239,9 @@ public enum CommandRunner {
 
     static func summaryShow(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
-        guard let summary = meeting.summary else {
-            return CLIResponse(
-                code: .ok, message: "\(meeting.title) has no summary yet.",
-                payload: try CLIJSON(MeetingPayload(meeting, includeSegments: false))
-            )
-        }
-        var payload = MeetingPayload(meeting, includeSegments: false)
-        payload.summary = summary
-        return try .success(render(payload), payload)
+        let payload = MeetingPayload(meeting, includeSegments: false, tags: try await store.tags())
+        let message = meeting.summary == nil ? "\(meeting.title) has no summary yet." : render(payload)
+        return try .success(message, payload)
     }
 
     static func notesShow(_ request: CLIRequest, store: Store) async throws -> CLIResponse {

@@ -86,7 +86,8 @@ public enum CommandCatalog {
         CommandSpec(
             path: ["list"],
             summary: "List meetings, newest first.",
-            valueOptions: ["limit", "since", "until", "status", "speaker", "tag"]
+            valueOptions: ["limit", "since", "until", "status", "speaker", "tag"],
+            booleanOptions: ["all"]
         ),
         CommandSpec(
             path: ["show"],
@@ -99,7 +100,8 @@ public enum CommandCatalog {
             path: ["search"],
             summary: "Search titles, transcripts, summaries, and notes.",
             positionals: ["query"],
-            valueOptions: ["in", "speaker", "since", "until", "limit", "context"]
+            valueOptions: ["in", "speaker", "since", "until", "limit", "context"],
+            booleanOptions: ["all"]
         ),
         CommandSpec(
             path: ["export"],

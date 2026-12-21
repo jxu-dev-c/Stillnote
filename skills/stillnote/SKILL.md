@@ -24,14 +24,17 @@ If none does, Stillnote is not installed. Say so; do not guess at the data.
 **2. Check what is available.**
 
 ```bash
+stillnote help --json
 stillnote status --json
 ```
 
-`running: false` means the app is closed. Reading still works. Anything that changes data or
-records does not — tell the user to open Stillnote rather than working around it.
+Check the installed version and catalog for commands, flags and `requires_app`. If the app is
+closed, reads still work when the interface is enabled. Open Stillnote for writes and capture.
+Respect a disabled command interface. Never bypass it by reading the database directly.
 
-**3. Always pass `--json`.** Every command supports it. Parse `result`; `ok` and `code` tell you
-what happened. Exit codes: `0` success, `1` failed, `2` bad usage, `3` needs the app open,
+**3. Pass `--json` for structured commands.** Read stdout even on failure. Check `ok` and `code`
+before using `result`. Check stderr if parsing failed. Exit statuses are `0` success, `1` failed,
+`2` bad usage, `3` unavailable or needs the app,
 `4` not found or ambiguous, `5` meeting busy.
 
 ## Reading and searching
@@ -45,10 +48,13 @@ stillnote search "launch" --in summary --since 2026-09 --json
 
 # "Pull and summarize all my conversations with Jackson back in May."
 stillnote list --speaker Jackson --since 2026-05 --until 2026-05 --json
-stillnote show <id> --segments --json          # then read each one
+stillnote show aa11 --json              # inspect summary, notes and links
+stillnote summary show aa11 --json
+# For a long meeting, locate a passage before asking for transcript evidence
+stillnote search "deadline" --in transcript --speaker Jackson --since 2026-05 --until 2026-05 --json
 
 # One speaker's lines only
-stillnote show <id> --segments --speaker Jackson --json
+stillnote show aa11 --segments --speaker Jackson --json
 ```
 
 **You must convert relative dates yourself.** `--since` and `--until` take `YYYY-MM-DD` or
@@ -58,9 +64,30 @@ assuming a year, and if "May" is ambiguous, ask.
 
 `<id>` accepts a full meeting id, a unique id prefix, `latest`, or an exact title.
 
-To answer a question that spans meetings: `list`/`search` to find them, `show --segments` to read
-them, then synthesize. Quote what the transcript says. Never invent a decision, an owner, or a
-date that is not in the output — if the transcript does not settle the question, say so.
+**Check coverage before answering.** Start with list rows or search snippets. List defaults
+to 50 meetings and search to 20 matching meetings. Text search previews eight hits per meeting.
+JSON includes all hits on that page. Check `total`, `returned` and `has_more`. Narrow the dates,
+raise the limit (e.g. `stillnote list --since 2026-05 --until 2026-05 --limit 100 --json`),
+or use `--all` for a manageable result. On older versions a count at the cap can mean truncation.
+Raising the limit alone cannot prove completeness. State any remaining gaps, missing summaries
+and partial transcripts. Read detail without segments first. Request only the transcript evidence
+you need. See [cross-meeting recipes](references/recipes.md).
+
+## When a capability is missing
+
+If the installed catalog lacks a command or flag, use the corresponding app control.
+
+| Intent | App fallback |
+| --- | --- |
+| Import a file | Choose **Import Audio…**. |
+| Set a title | Edit **Meeting title** on the saved meeting. `name` generates a title through a provider. |
+| Add or remove a saved link | Use **Add link** or the link menu in the meeting's Summary. |
+| Inspect or change preferences | Open **Settings** and the relevant section. |
+| Delete a saved meeting | Choose **Delete**, then **Recently Deleted** to restore within five days. Confirm the target first. |
+| Find media | Use **Reveal Original Audio in Finder** or **Reveal Screen Recording in Finder**. Document export produces text or JSON. The app has no clip editor. |
+
+`speaker delete` removes a profile. `record discard` permanently discards an active capture.
+Neither deletes a saved meeting.
 
 ## Correcting a transcript
 
@@ -137,7 +164,7 @@ stillnote list --tag Hiring --since 2026-10 --json   # combine a tag with other 
 stillnote show <id> --json                       # `tags` lists a meeting's tag names
 ```
 
-Then read the meetings with `show --segments` as usual. `<tag>` accepts an exact name (ignoring
+Check list coverage, inspect details and request segments only as needed. `<tag>` accepts an exact name (ignoring
 case), a full id, or a unique id prefix.
 
 Changing tags needs the app open. Adding or removing a tag never touches the summary:

@@ -116,10 +116,21 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
 
 public struct ListPayload: Codable, Hashable, Sendable {
     public var count: Int
+    public var total: Int
+    public var returned: Int
+    public var hasMore: Bool
     public var meetings: [MeetingDigest]
 
-    public init(_ meetings: [MeetingDigest]) {
+    enum CodingKeys: String, CodingKey {
+        case count, total, returned, meetings
+        case hasMore = "has_more"
+    }
+
+    public init(_ meetings: [MeetingDigest], total: Int? = nil) {
         self.count = meetings.count
+        self.total = total ?? meetings.count
+        returned = meetings.count
+        hasMore = returned < self.total
         self.meetings = meetings
     }
 }
@@ -127,11 +138,22 @@ public struct ListPayload: Codable, Hashable, Sendable {
 public struct SearchPayload: Codable, Hashable, Sendable {
     public var query: String
     public var count: Int
+    public var total: Int
+    public var returned: Int
+    public var hasMore: Bool
     public var results: [SearchResult]
 
-    public init(query: String, results: [SearchResult]) {
+    enum CodingKeys: String, CodingKey {
+        case query, count, total, returned, results
+        case hasMore = "has_more"
+    }
+
+    public init(query: String, results: [SearchResult], total: Int? = nil) {
         self.query = query
         self.count = results.count
+        self.total = total ?? results.count
+        returned = results.count
+        hasMore = returned < self.total
         self.results = results
     }
 }

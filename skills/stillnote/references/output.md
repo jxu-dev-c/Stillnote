@@ -1,27 +1,29 @@
 # stillnote --json output
 
-Every `--json` reply is one object:
+A parsed command with `--json` prints a single object to **stdout**, including on failure.
+Check the exit status and `ok`. A successful `stillnote notes show aa11 --json` exits 0.
 
 ```json
-{
-  "code": "ok",
-  "ok": true,
-  "message": "human-readable text, the same thing printed without --json",
-  "result": { }
-}
+{"code":"ok","ok":true,"message":"Private note","result":{"id":"aa11","text":"Private note"}}
 ```
 
-`code` is `ok`, `unavailable`, `not_ready`, `requires_app`, `not_found`, `ambiguous`, `busy`,
-`usage`, or `failed`. On failure there is no `result` and `message` says what to do; it is also
-written to stderr rather than stdout.
+With a library but no matching meeting, `stillnote show missing --json` exits 4. There is no
+`result` on failure.
 
-These shapes are a stable contract. The stored meeting document keeps some legacy field names for
-the app's own compatibility; the CLI does not expose them.
+```json
+{"code":"not_found","ok":false,"message":"No meeting matches 'missing'."}
+```
+
+Without JSON, `stillnote show missing` writes the error to **stderr** and exits 4.
+An invalid option fails during parsing, before the client sets JSON mode. Even with a JSON flag
+the diagnostic goes to stderr and the process exits 2. Successful text goes to stdout.
+The other codes are `unavailable`, `not_ready`, `requires_app`, `ambiguous`, `busy`, `usage` and
+`failed`. Absent optional properties are omitted. The examples below show the inner `result`.
 
 ## `list`
 
 ```json
-{ "count": 2,
+{ "count": 1, "total": 1, "returned": 1, "has_more": false,
   "meetings": [
     { "id": "aa11bb22cc33", "title": "Product launch planning",
       "created_at": "2026-09-08T15:04:05.100+00:00", "duration": 2412.0,
@@ -29,6 +31,8 @@ the app's own compatibility; the CLI does not expose them.
       "has_summary": true, "has_notes": true, "tags": ["Product", "Engineering"] } ] }
 ```
 
+For both list and search, `total` counts all matching meetings. `count` equals `returned` and the
+length of this page's array. `has_more` indicates that more meetings remain.
 `status` is `ready`, `transcribing`, `transcribed`, `summarizing`, `complete`, or `error`.
 `duration` is seconds. Newest first. `tags` are tag names in the order they were applied, empty when untagged.
 
@@ -37,7 +41,7 @@ the app's own compatibility; the CLI does not expose them.
 ```json
 { "id": "aa11bb22cc33", "title": "Product launch planning",
   "created_at": "…", "updated_at": "…", "duration": 2412.0,
-  "status": "complete", "stage": "Summary ready", "error": null,
+  "status": "complete", "stage": "Summary ready",
   "language": "en", "has_video": false, "segment_count": 148, "tags": ["Product"],
   "speakers": [ { "id": "speaker_1", "name": "Jackson", "profile": true } ],
   "summary": { "overview": "…", "key_points": ["…"], "decisions": ["…"],
@@ -52,8 +56,9 @@ the app's own compatibility; the CLI does not expose them.
 ```
 
 `segments` is present only with `--segments`, and is filtered when `--speaker` is given;
-`segment_count` is always the full count. `summary` is `null` until one is generated. An action
-item has `completed` only once it has been checked off in the app.
+`segment_count` is always the full count. `summary` and `error` are absent when unset. Both
+`show` and `summary show` include tag names, notes and links even without a summary.
+An action item is open when `completed` is absent or false.
 `summary.context_fingerprint` identifies the notes and links the summary was made from; it is
 absent on summaries set with `summary set` or made before summaries used them.
 `speakers[].profile` is true when the name comes from a reusable speaker profile.
@@ -68,7 +73,7 @@ Use `segments[].id` as the `--segment` value for `transcript set`, and `speakers
 ## `speaker list`, `speaker show`, and anything that changed a profile
 
 ```json
-{ "count": 2,
+{ "count": 1,
   "speakers": [ { "id": "3F2A…", "name": "Jackson", "email": "jackson@example.com",
                   "phone": "", "meeting_count": 4 } ] }
 ```
@@ -78,7 +83,7 @@ the meetings it is linked to:
 
 ```json
 { "id": "3F2A…", "name": "Jackson", "email": "jackson@example.com", "phone": "",
-  "meeting_count": 2,
+  "meeting_count": 1,
   "meetings": [ { "id": "aa11bb22cc33", "title": "Product launch planning",
                   "created_at": "…", "speaker": "speaker_1" } ] }
 ```
@@ -91,7 +96,7 @@ shape above.
 ## `tag list`, `tag show`, and `tag create`
 
 ```json
-{ "count": 2,
+{ "count": 1,
   "tags": [ { "id": "6b1e…", "name": "Product", "color": "blue", "meeting_count": 4 } ] }
 ```
 
@@ -187,18 +192,18 @@ parts, which replace it, or the meeting itself; it is empty for a dry run. `name
 ## `search`
 
 ```json
-{ "query": "launch", "count": 1,
+{ "query": "launch", "count": 1, "total": 1, "returned": 1, "has_more": false,
   "results": [
     { "id": "aa11bb22cc33", "title": "Product launch planning", "created_at": "…",
-      "speakers": ["Jackson", "Priya"], "matches": 8,
+      "speakers": ["Jackson", "Priya"], "matches": 2,
       "hits": [ { "field": "transcript", "snippet": "…the Sept launch…",
                   "speaker": "Jackson", "start": 142.0 },
-                { "field": "summary", "snippet": "…" } ] } ] }
+                { "field": "summary", "snippet": "Plan the launch" } ] } ] }
 ```
 
 `field` is `title`, `transcript`, `summary`, or `notes`. `speaker` and `start` appear on
 transcript hits only; `start` is seconds, for seeking. `matches` counts occurrences, which can
-exceed `hits.length` when one passage contains several. A long snippet is elided with `…`.
+exceed `hits.length` when one passage contains several. JSON includes all hits for each returned meeting. Text previews eight per meeting. A long snippet is elided with `…`.
 
 ## `transcript replace`
 
@@ -217,8 +222,8 @@ are busy are skipped by an `--all` sweep and do not appear.
 
 ```json
 { "recording": true, "state": "recording", "session_id": "9f2c…",
-  "elapsed": 412.0, "error": null,
-  "options": { "title": "Design review", "language": "auto", "speaker_count": null,
+  "elapsed": 412.0,
+  "options": { "title": "Design review", "language": "auto",
                "microphone_id": "…", "display_id": 1, "system_audio": true,
                "screen_video": false } }
 ```
@@ -227,7 +232,7 @@ are busy are skipped by an `--all` sweep and do not appear.
 `record stop` the session is gone and the reply names the meeting instead:
 
 ```json
-{ "recording": false, "state": null, "meeting_id": "aa11bb22cc33", "transcribing": true }
+{ "recording": false, "meeting_id": "aa11bb22cc33", "transcribing": true }
 ```
 
 `transcribing: false` after a stop means transcription was skipped — `message` says why, usually
@@ -253,13 +258,13 @@ model is downloaded in the app's Settings.
 ## `devices`
 
 ```json
-{ "available": true, "reason": null, "default_display": "1",
+{ "available": true, "default_display": "1",
   "microphones": [ { "id": "BuiltInMicrophoneDevice", "name": "MacBook Pro Microphone" } ],
   "displays": [ { "id": "1", "name": "Built-in Display (main)" } ] }
 ```
 
 ## `export`, `notes show`, `notes set`
 
-`export` returns `{ "id": …, "format": "md", "path": "/…", "text": null }` when `--out` was given,
-and `path: null` with the document in `text` otherwise. `notes show` and `notes set` return
+`export` returns `{ "id": …, "format": "md", "path": "/…" }` when `--out` was given,
+and includes `text` in place of `path` otherwise. `notes show` and `notes set` return
 `{ "id": …, "text": "…" }`.

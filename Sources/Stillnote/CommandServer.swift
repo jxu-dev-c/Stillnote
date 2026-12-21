@@ -63,9 +63,7 @@ final class CommandServer {
         } catch {
             response = CLIResponse.failure(error)
         }
-        let encoded = (try? JSONEncoder().encode(response))
-            ?? Data(#"{"code":"failed","message":"The reply could not be encoded."}"#.utf8)
-        try? connection.write(line: String(decoding: encoded, as: UTF8.self))
+        try? connection.write(response: response)
     }
 
     // MARK: - Dispatch

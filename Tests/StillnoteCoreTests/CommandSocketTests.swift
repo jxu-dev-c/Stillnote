@@ -31,6 +31,30 @@ private func serve(
 }
 
 @Suite struct CommandSocketTests {
+    @Test func oversizedRepliesFailEvenWhenNewlineArrivesInTheSameRead() throws {
+        let path = socketPath()
+        let listener = try CommandListener(path: path)
+        defer { listener.close() }
+        Thread.detachNewThread {
+            guard let connection = listener.accept() else { return }
+            defer { connection.close() }
+            _ = try? connection.readLine()
+            try? connection.write(response: CLIResponse(message: String(repeating: "x", count: CommandSocket.maximumLineBytes)))
+        }
+        let reply = try CommandClient.send(CLIRequest(command: ["list"], flags: ["all"]), to: path, timeout: 10)
+        #expect(reply.code == .failed && reply.payload == nil)
+        #expect(reply.message.contains("8 MiB"))
+
+        var descriptors: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        let reader = CommandConnection(descriptor: descriptors[0], timeout: 1)
+        let writer = CommandConnection(descriptor: descriptors[1], timeout: 1)
+        try writer.write(line: "1234")
+        try writer.write(line: "12345")
+        #expect(try reader.readLine(limit: 4) == "1234")
+        #expect(throws: CLIError.self) { try reader.readLine(limit: 4) }
+    }
+
     @Test func roundTripsARequestAndItsResponse() throws {
         let path = socketPath()
         let listener = try CommandListener(path: path)

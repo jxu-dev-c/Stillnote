@@ -59,11 +59,6 @@ struct StillnoteCLI {
         }
         do {
             let store = try Store(paths: paths, readOnly: true)
-            if invocation.spec.path == ["status"] {
-                return try CommandRunner.offlineStatus(
-                    paths: paths, meetings: try await store.list().count
-                )
-            }
             guard let response = try await CommandRunner.read(invocation.request, store: store) else {
                 return CLIResponse(
                     code: .requiresApp,
@@ -73,7 +68,7 @@ struct StillnoteCLI {
             return response
         } catch let error as StoreError {
             // No library at all is a different problem from a closed app, and says so.
-            if invocation.spec.path == ["status"] {
+            if invocation.spec.path == ["status"], !FileManager.default.fileExists(atPath: paths.databaseURL.path) {
                 return (try? CommandRunner.offlineStatus(paths: paths, meetings: nil))
                     ?? CLIResponse.failure(error)
             }
