@@ -28,6 +28,8 @@ import Testing
         let old = try JSONDecoder().decode(CLIResponse.self, from: Data(#"{"code":"ambiguous","message":"which?"}"#.utf8))
         #expect(old.hint == nil)
         for (command, lookup) in [(["speaker", "show"], "speaker list"), (["tag", "show"], "tag list"),
+                                  (["record", "stop"], "record status"), (["speaker", "assign"], "speaker list"),
+                                  (["tag", "apply"], "tag list"),
                                   (["show"], "meeting ID")] {
             let response = old.advising(CLIRequest(command: command))
             #expect(response.message == old.message && response.code == old.code)

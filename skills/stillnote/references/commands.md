@@ -7,6 +7,10 @@ Except for the MCP stdio adapter, commands accept `--json` (structured output) a
 for the app). Pass each option once. `--help` on a command prints its usage. Duplicate options
 and unknown help topics exit 2.
 
+If the running app is older than the helper, it may lack newer filters or one-time summary
+options. The helper checks those options with the app before sending the request. On a
+version mismatch, reopen the matching app and check its status.
+
 ## Works while Stillnote is closed
 
 These read the library directly when the command interface is enabled. Help and version need no library.
@@ -210,6 +214,8 @@ receive meeting content. No writes, exports, recording, settings or provider cal
   Check `has_more` and `total`. If the 8 MiB socket reply limit is exceeded, narrow the range.
   Search text previews eight hits per returned meeting. JSON includes every matching passage.
 - `search` snippets show 80 characters around a match; change it with `--context`.
+- `actions list` defaults to 50 items. Use a larger `--limit`, `--all` or a narrower date range
+  when `has_more` is true. Meeting cursors only apply to list and search.
 - Commands wait 60 seconds for the app, except `import` and `record stop`, which wait 900. Saving mixes both
   audio sources and runs the silence detector over the whole capture; `name`, which waits 660 for
   the agent; and `process`, `speaker learn`/`autotag`, and `tag auto`, which wait 3600.

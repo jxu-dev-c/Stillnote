@@ -114,16 +114,22 @@ public struct CLIResponse: Codable, Hashable, Sendable {
                 : "Wait for the current job to finish and check 'stillnote status' before continuing."
         case .notFound, .ambiguous:
             switch request.command {
-            case ["tag", "show"], ["tag", "apply"], ["tag", "remove"], ["list"]:
+            case ["tag", "show"], ["list"]:
                 result.hint = "Choose a full tag ID from 'stillnote tag list'."
+            case ["tag", "apply"], ["tag", "remove"]:
+                result.hint = "Check the meeting in 'stillnote list' and the tag in 'stillnote tag list'."
             case ["speaker", "show"], ["speaker", "delete"], ["speaker", "update"]:
                 result.hint = "Choose a full profile ID from 'stillnote speaker list'."
-            case ["speaker", "assign"], ["speaker", "rename"], ["transcript", "set"]:
+            case ["speaker", "assign"]:
+                result.hint = "Check speakers with 'stillnote show <id>' and profiles with 'stillnote speaker list'."
+            case ["speaker", "rename"], ["transcript", "set"]:
                 result.hint = "Check the meeting ID and local speaker or segment IDs with 'stillnote show <id> --segments'."
             case ["link", "remove"]:
                 result.hint = "Check the meeting ID and saved links with 'stillnote show <id>'."
             case ["actions", "set-status"]:
                 result.hint = "Read the current item references with 'stillnote actions list --meeting <id>'."
+            case ["record", "stop"], ["record", "pause"], ["record", "resume"], ["record", "discard"]:
+                result.hint = "Check the current capture with 'stillnote record status'."
             case ["import"], ["record", "start"], ["devices"]:
                 break
             default:

@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import re
 import select
 import socket
 import threading
@@ -50,6 +51,14 @@ class CommandContract(unittest.TestCase):
         return obj
 
     def test_output_examples(self):
+        reference = Path(__file__).resolve().parents[2] / "skills/stillnote/references/output.md"
+        examples = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", reference.read_text(), re.S)]
+        self.assertIn(self.invoke("notes", "show", "aa11", "--json"), examples)
+        page = next(obj for obj in examples if "meetings" in obj and "returned" in obj)
+        self.assertEqual(page["count"], len(page["meetings"]))
+        self.assertEqual(page["returned"], page["count"])
+        detail_example = next(obj for obj in examples if "segment_count" in obj)
+        self.assertEqual(page["meetings"][0]["tags"], detail_example["tags"])
         result = self.invoke("list", "--json")["result"]
         self.assertEqual(result["total"], len(result["meetings"]))
         for command in [("show",), ("summary", "show")]:
@@ -58,6 +67,7 @@ class CommandContract(unittest.TestCase):
             for key in ("summary", "error", "segments"):
                 self.assertNotIn(key, detail)
         error = self.invoke("show", "missing", "--json", status=4)
+        self.assertIn(error, examples)
         self.assertEqual(error["code"], "not_found")
         self.assertIn(error["message"], self.invoke("show", "missing", status=4, structured=False))
         self.assertIn(error["hint"], self.invoke("show", "missing", status=4, structured=False))
@@ -65,7 +75,7 @@ class CommandContract(unittest.TestCase):
         self.assertIn("Unknown option", self.invoke("list", "--bad", status=2, structured=False))
 
     def test_parser_streams(self):
-        for args in [("list", "--json", "--json"), ("help", "unknown", "--json"),
+        for args in [("list", "--json", "--json"), ("help", "unknown", "--json"), ("--help", "--help", "--json"),
                      ("show", "aa11", "--speaker=A", "--speaker", "B", "--json"),
                      ("list", "--timeout=2", "--timeout", "1", "--json"),
                      ("record", "discard", "--help", "--help", "--json"),
@@ -76,6 +86,8 @@ class CommandContract(unittest.TestCase):
                                                    status=2, structured=False))
         self.assertIn("at most", self.invoke("show", "aa11", "--", "--json", status=2, structured=False))
         self.assertIn("commands", self.invoke("help", "speaker", "--json")["result"])
+        self.assertEqual(self.invoke("--help", "--json"), self.invoke("help", "--json"))
+        self.assertIn("stillnote transcribe cancel", self.invoke("help", "transcribe", structured=False))
         self.assertIn("commands", self.invoke("show", "--help", "--json")["result"])
         self.assertNotIn("hint", self.invoke("list", "--json"))
 
@@ -242,6 +254,25 @@ class CommandContract(unittest.TestCase):
                 worker.join(timeout=6)
                 path.unlink(missing_ok=True)
                 self.assertEqual(len(requests), len(replies))
+
+    def test_new_options_are_not_silently_ignored_by_an_older_app(self):
+        for command, args in [
+            ("summarize", ["aa11", "--allow-remote", "--model", "once", "--effort", "low"]),
+            ("list", ["--all"]), ("search", ["Planning", "--cursor", "page"]),
+            ("show", ["aa11", "--segments", "--from", "1", "--max-chars", "100"])
+        ]:
+            catalog = self.invoke("help", command, "--json")["result"]
+            current = dict(code="ok", message="Help", payload=json.dumps(catalog))
+            catalog["commands"][0].update(value_options=[], boolean_options=["allow-remote", "segments"])
+            old = dict(code="ok", message="Help", payload=json.dumps(catalog))
+            with self.answer_requests([old]) as requests:
+                failure = self.invoke(command, *args, "--json", "--timeout", "1", status=3)
+            self.assertEqual(failure["code"], "unavailable")
+            self.assertEqual([r["command"] for r in requests], [["help"]])
+            self.assertEqual(requests[0]["positionals"], [command])
+            with self.answer_requests([current, dict(code="ok", message="Accepted")]) as requests:
+                self.assertTrue(self.invoke(command, *args, "--json")["ok"])
+            self.assertEqual([r["command"] for r in requests], [["help"], [command]])
 
     def test_wait_uses_fresh_read_connections_without_resubmitting(self):
         def reply(payload):

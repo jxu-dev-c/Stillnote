@@ -333,6 +333,9 @@ publishes with an exclusive rename. Preference writes use an explicit key enum, 
 validated change to current settings and verify the revision and persisted value before returning.
 A consented `summarize` captures a copy of the current provider settings with optional per-request
 model and effort overrides. The queue uses that snapshot without changing app preferences.
+For extended filters and summary overrides, the client checks the running app's command
+catalog before sending the request. This protects against older servers ignoring an unknown
+option. The check shares the caller's timeout and sends only a help topic.
 
 The CLI target alone links the [official Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk/tree/1.0.0)
 for stdio framing, negotiation and lifecycle. Its macOS 15 minimum matches the app, it builds
@@ -357,8 +360,9 @@ time. Action references combine a digest of the meeting ID and ordered summary (
 checkbox state) with the item position. Manual titles and saved links use the same validated
 edits as the UI, with validation repeated inside the store update after asynchronous work.
 
-Transcript replacement, search, date ranges, and meeting references live in Core so they are
-covered by tests, which can reach neither the app nor the CLI target. The policy that a transcript
+Core tests cover transcript replacement, search, date ranges and meeting references.
+The app-model harness exercises the running command server. The skill checks invoke the
+CLI on a synthetic library and test its streams and MCP transport. The policy that a transcript
 correction invalidates the summary drawn from it is `TranscriptEdit.finish`, called by both the
 window's segment editor and the CLI, so the two cannot diverge. `summarize`, `name`, `process`,
 and `tag auto` require `--allow-remote`. The window treats the provider chosen in Settings as consent,

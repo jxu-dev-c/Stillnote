@@ -1,6 +1,6 @@
 ---
 name: stillnote
-description: Read, search, and correct meeting transcripts and summaries in Stillnote, the local macOS meeting notebook, and start or stop a recording. Use when the user asks about their meetings, calls, or recordings — what was decided, who said what, what happened in a conversation with someone, or a date range of meetings — or asks to fix a recurring mis-transcription such as an acronym the model heard wrong, edit a summary or notes, manage saved speaker profiles and their contact details, list tags and see which meetings each tag holds or tag meetings, begin, pause, or stop recording, or transcribe, summarize, and title a backlog of recordings in one batch.
+description: Work with Stillnote, the local macOS meeting notebook. Use for questions about meetings, decisions, action items, meeting hours or who said what. Search and correct transcripts, edit titles, notes, summaries and links, manage speaker profiles and tags, control recording, import media, export audio clips, check preferences, or transcribe and summarize a backlog.
 ---
 
 # Stillnote
@@ -49,7 +49,6 @@ stillnote search "launch" --in summary --since 2026-09 --json
 # "Pull and summarize all my conversations with Jackson back in May."
 stillnote list --speaker Jackson --since 2026-05 --until 2026-05 --json
 stillnote show aa11 --json              # inspect summary, notes and links
-stillnote summary show aa11 --json
 # For a long meeting, locate a passage before asking for transcript evidence
 stillnote search "deadline" --in transcript --speaker Jackson --since 2026-05 --until 2026-05 --json
 
@@ -74,12 +73,15 @@ and `next_offset` while `truncated` is true, restarting after edits. You can als
 raise the limit (e.g. `stillnote list --since 2026-05 --until 2026-05 --limit 100 --json`),
 or use `--all` for a manageable result. On older versions a count at the cap can mean truncation.
 Raising the limit alone cannot prove completeness. State any remaining gaps, missing summaries
-and partial transcripts. Read detail without segments first. Request only the transcript evidence
-you need. See [cross-meeting recipes](references/recipes.md).
+and partial transcripts. Read detail without segments first. Either `show` or `summary show`
+includes notes and links. Request only the transcript evidence you need. See
+[cross-meeting recipes](references/recipes.md).
 
 ## When a capability is missing
 
 If the installed catalog lacks a command or flag, use the corresponding app control.
+For supported operations, see [saved meetings](#saved-meetings-and-follow-ups),
+[media](#saved-media) and [import, preferences and recovery](#import-transcription-and-recovery).
 
 | Intent | App fallback |
 | --- | --- |

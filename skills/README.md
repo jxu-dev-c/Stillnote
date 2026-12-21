@@ -9,7 +9,7 @@ npx skills add jxu-dev-c/Stillnote
 
 | Skill | What it does |
 | --- | --- |
-| [stillnote](stillnote/SKILL.md) | Read, search, and correct Stillnote meeting transcripts and summaries, and start or stop a recording, through the bundled `stillnote` command. |
+| [stillnote](stillnote/SKILL.md) | Search meetings, check actions and time totals, correct transcripts and summaries, manage recordings and import local media with the bundled `stillnote` command. |
 
 Each skill is a directory holding a `SKILL.md` with `name` and `description` frontmatter, plus
 any `references/` it needs. `scripts/check-skill.sh` validates them and proves every command a

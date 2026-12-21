@@ -395,9 +395,11 @@ public enum CommandCatalog {
     public static func help(command: String? = nil) -> String {
         if let command {
             let group = commands.filter { $0.path.first == command }
-            if let spec = commands.first(where: { $0.name == command }) ?? (group.count == 1 ? group.first : nil) {
+            if group.count <= 1, let spec = commands.first(where: { $0.name == command }) ?? group.first {
                 var lines = [spec.summary, "", spec.usage]
-                if !spec.requiresApp { lines += ["", "Works while Stillnote is closed (reads the library directly)."] }
+                if !spec.requiresApp && spec.path != ["help"] {
+                    lines += ["", "Works while Stillnote is closed when the command interface is enabled."]
+                }
                 return lines.joined(separator: "\n")
             }
             // A group such as `speaker` or `record`: show each subcommand's usage.
@@ -512,7 +514,7 @@ public enum CommandCatalog {
             timeout = parsed
         }
 
-        if wantsHelp {
+        if wantsHelp && spec.path != ["help"] {
             return CLIInvocation(
                 spec: CommandCatalog.spec(for: ["help"])!,
                 request: CLIRequest(command: ["help"], positionals: [spec.name]),
@@ -532,6 +534,9 @@ public enum CommandCatalog {
         if spec.path == ["import"] { positionals[0] = try localPath(positionals[0]) }
         if spec.path == ["export"], let out = values["out"] { values["out"] = try localPath(out) }
 
+        if spec.path == ["export"], !flags.contains("audio"), values["from"] != nil || values["to"] != nil {
+            throw CLIError.usage("Export time bounds require --audio.")
+        }
         if spec.path == ["export"], flags.contains("audio") {
             guard values["format"] == nil, values["out"] != nil, values["from"] != nil, values["to"] != nil else {
                 throw CLIError.usage("Use --audio --from <time> --to <time> --out <file.wav> without --format.")

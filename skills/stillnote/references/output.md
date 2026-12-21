@@ -15,7 +15,8 @@ With a library but no matching meeting, `stillnote show missing --json` exits 4.
 ```
 
 Without JSON, `stillnote show missing` writes the error to **stderr** and exits 4.
-An unknown option exits 2 with `code: usage` on stdout when a real JSON flag is present.
+Passing an unknown option such as `--bad` to `list` exits 2. With `--json`, stdout contains
+the `usage` failure without a result. Otherwise the diagnostic goes to stderr.
 A literal `--json` after `--` or supplied as an option value does not enable JSON. Older builds
 can report parser errors on stderr even in JSON mode. Successful text goes to stdout.
 Optional `hint` gives a next step. Plain errors show it once on stderr.
@@ -49,13 +50,17 @@ of the kept recording when known. `source` is `import` or `recording` when avail
 
 ## `show`, `summary show`, and anything that changed one meeting
 
+This example uses `stillnote show aa11 --segments --from 142 --to 151 --json`. The one
+overlapping line is shown in full, even though it ends after the requested window.
+
 ```json
 { "id": "aa11bb22cc33", "title": "Product launch planning",
   "created_at": "…", "updated_at": "…", "duration": 2412.0,
   "status": "complete", "stage": "Summary ready", "progress": 100,
   "automatic_title": false, "source": "import", "speaker_count": 2,
-  "language": "en", "has_video": false, "segment_count": 148, "tags": ["Product"],
-  "speakers": [ { "id": "speaker_1", "name": "Jackson", "profile": true } ],
+  "language": "en", "has_video": false, "segment_count": 148, "tags": ["Product", "Engineering"],
+  "speakers": [ { "id": "speaker_1", "name": "Jackson", "profile": true },
+                { "id": "speaker_2", "name": "Priya", "profile": false } ],
   "summary": { "overview": "…", "key_points": ["…"], "decisions": ["…"],
                "action_items": [ { "text": "…", "owner": "Jackson", "due": "2026-09-20", "completed": true } ],
                "provider": "codex", "model": "gpt-5-codex", "generated_at": "…",
@@ -63,6 +68,7 @@ of the kept recording when known. `source` is `import` or `recording` when avail
   "notes": "…",
   "context_links": [ { "url": "https://…", "title": "…" } ],
   "cleanup": { "original_duration": 2600.0, "head": 120.0, "tail": 68.0, "applied_at": "…" },
+  "truncated": false,
   "segments": [ { "id": "s12", "start": 142.0, "end": 151.5, "speaker": "speaker_1",
                   "speaker_name": "Jackson", "text": "…" } ] }
 ```
@@ -339,7 +345,7 @@ off, even offline reads and status return `unavailable`. Help and version remain
 ## `status`
 
 ```json
-{ "running": true, "ready": true, "version": "0.4.0",
+{ "running": true, "ready": true, "version": "0.18.0",
   "data_directory": "/Users/you/Library/Application Support/Stillnote/data",
   "socket": "/Users/you/Library/Application Support/Stillnote/data/cli.sock",
   "meetings": 42, "speech_ready": true, "speech_detail": "…",
