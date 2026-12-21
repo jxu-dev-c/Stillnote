@@ -109,7 +109,9 @@ public struct CLIResponse: Codable, Hashable, Sendable {
         case .unavailable:
             result.hint = "Check the library and Settings → Command line in Stillnote."
         case .busy:
-            result.hint = "Wait for the current job to finish and check 'stillnote status' before continuing."
+            result.hint = request.command == ["settings", "set"]
+                ? "Read the saved value with 'stillnote settings show'."
+                : "Wait for the current job to finish and check 'stillnote status' before continuing."
         case .notFound, .ambiguous:
             switch request.command {
             case ["tag", "show"], ["tag", "apply"], ["tag", "remove"], ["list"]:

@@ -1,5 +1,6 @@
 // Exercise the running app's command path with the synthetic library from check-library-model.
 import Foundation
+import SQLite3
 import StillnoteCore
 
 extension ModelCheck {
@@ -177,5 +178,150 @@ extension ModelCheck {
             require(try await model.store.get(id).title == "Test import")
             require(try Data(contentsOf: model.paths.audioURL(id)) == Data(contentsOf: source))
         }
+    }
+}
+
+extension ModelCheck {
+    @MainActor static func checkCommandSettings(_ model: AppModel) async throws {
+        let initial = model.settings
+        let command = ["settings", "set"]
+        for key in ["cli.enabled", "hook.executable", "summary.provider", "summary.model", "summary.agent_prompt",
+                    "recording.include_system_audio", "tagging.auto_tag_after_summary"] {
+            require(try await send(command + [key, "false"], to: model).code == .usage)
+        }
+        require(model.settings == initial)
+        let result = try await send(command + ["transcription.hot_words", #"[" MLX ","GPU","MLX"]"#], to: model)
+        require(result.isSuccess && model.settings.transcription.hotWords == ["MLX", "GPU"])
+        require(try await model.store.settings().transcription.hotWords == ["MLX", "GPU"])
+        let check = try await send(["settings", "show", "--section", "transcription"], to: model)
+        require(check.message.contains("MLX, GPU"))
+        require(try await send(command + ["transcription.hot_words", "[]"], to: model).isSuccess)
+        require(try await send(command + ["cleanup.trim_recording", "0"], to: model).code == .usage)
+
+        // Hold a separate write transaction on the synthetic library while the UI supersedes
+        // the CLI save. This forces the real store actor to suspend without a timing assumption.
+        var db: OpaquePointer?
+        require(sqlite3_open(model.paths.databaseURL.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func sql(_ statement: String) {
+            require(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK)
+        }
+        sql("BEGIN IMMEDIATE")
+        let pending = Task { @MainActor in
+            try await model.setPreference(.mode, value: "low-memory")
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.settings.transcription.mode != .lowMemory, ContinuousClock.now < deadline { await Task.yield() }
+        require(model.settings.transcription.mode == .lowMemory)
+        model.changeSettings { $0.transcription.mode = .balanced; $0.includeSystemAudio.toggle() }
+        sql("COMMIT")
+        do { _ = try await pending.value; preconditionFailure("A superseded preference was confirmed") }
+        catch let error as CLIError { require(error.code == .busy) }
+        while try await model.store.settings().transcription.mode != .balanced, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let effective = try await model.store.settings()
+        require(effective.transcription.mode == .balanced && effective.includeSystemAudio != initial.includeSystemAudio)
+
+        sql("CREATE TRIGGER test_setting_failure BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+        require(try await send(command + ["transcription.mode", "quality"], to: model).code == .failed)
+        require(model.settings == effective)
+        require(try await model.store.settings() == effective)
+        sql("DROP TRIGGER test_setting_failure")
+        model.alertMessage = nil
+        var off = initial
+        off.cli.enabled = false
+        require(await model.saveSettings(off))
+        require(!CommandSocket.isListening(at: model.paths.commandSocketURL.path))
+        let offline = try Store(paths: model.paths, readOnly: true)
+        do {
+            _ = try await CommandRunner.read(CLIRequest(command: ["settings", "show"]), store: offline)
+            preconditionFailure("Disabled command interface exposed settings")
+        } catch let error as CLIError { require(error.code == .unavailable) }
+        require(await model.saveSettings(initial))
+        require(try await send(["status"], to: model).isSuccess)
+    }
+}
+
+extension ModelCheck {
+    /// Hold the single agent slot while two commands with different providers queue.
+    /// Stand-ins check the arguments and return synthetic summaries without network access.
+    @MainActor static func checkSummaryOverrides(_ model: AppModel) async throws {
+        let fake = model.paths.dataDirectory.appendingPathComponent("synthetic-agent")
+        let script = #"""
+        #!/bin/bash
+        set -eu
+        cat >/dev/null
+        model=""
+        effort=""
+        response=""
+        previous=""
+        for argument in "$@"; do
+            case "$previous" in
+                --model) model="$argument" ;;
+                --effort|--config) effort="$argument" ;;
+                --output-last-message) response="$argument" ;;
+            esac
+            previous="$argument"
+        done
+        if [[ "$model" == "first-model" && "$effort" == 'model_reasoning_effort="minimal"' && -n "$response" ]]; then
+            printf '%s' '{"overview":"First","key_points":[],"decisions":[],"action_items":[]}' > "$response"
+        elif [[ "$model" == "second-model" && "$effort" == "max" && -z "$response" ]]; then
+            printf '%s' '{"is_error":false,"structured_output":{"overview":"Second","key_points":[],"decisions":[],"action_items":[]}}'
+        else
+            exit 42
+        fi
+        """#
+        try Data(script.utf8).write(to: fake)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        for provider in SummaryProvider.allCases { setenv(provider.environmentOverride, fake.path, 1) }
+        defer { for provider in SummaryProvider.allCases { unsetenv(provider.environmentOverride) } }
+        let initial = model.settings
+        var settings = initial
+        settings.summary = SummarySettings(provider: .codex, model: "global", concurrency: 1)
+        require(await model.saveSettings(settings))
+        let gate = AsyncStream<Void>.makeStream()
+        let lock = Task {
+            await model.agentJobs.run {
+                for await _ in gate.stream { break }
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(25)
+        while await model.agentJobs.running != 1, ContinuousClock.now < deadline { await Task.yield() }
+        require(await model.agentJobs.running == 1)
+        require(try await send(["summarize", "a", "--model", "first-model"], to: model).code == .usage)
+        require(try await send(["summarize", "a", "--allow-remote", "--model", "bad\nid"], to: model).code == .usage)
+        let first = try await send(["summarize", "a", "--allow-remote", "--model", "first-model",
+                                    "--effort", "minimal"], to: model)
+        let firstReceipt = try first.payload?.decoded(MeetingPayload.self)
+        require(firstReceipt?.status == .summarizing && firstReceipt?.queuedSummary?.model == "first-model")
+        require(model.settings == settings)
+        settings.summary = SummarySettings(provider: .claudeCode, model: "new-global", concurrency: 1)
+        require(await model.saveSettings(settings))
+        require(try await send(["summarize", "b", "--allow-remote", "--effort", "minimal"], to: model).code == .usage)
+        let second = try await send(["summarize", "b", "--allow-remote", "--model", "second-model",
+                                     "--effort", "max"], to: model)
+        require(try second.payload?.decoded(MeetingPayload.self).queuedSummary?.provider == "claude-code")
+        settings.summary.model = "intervening-edit"
+        require(await model.saveSettings(settings))
+        gate.continuation.finish()
+        await lock.value
+        func finished(_ id: String) async throws -> Meeting {
+            while model.libraryItem(id)?.status == .summarizing, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return try await model.store.get(id)
+        }
+        let a = try await finished("a")
+        let b = try await finished("b")
+        require(a.summary?.model == "first-model" && a.summary?.overview == "First" && a.summary?.provider == "codex")
+        require(b.summary?.model == "second-model" && b.summary?.overview == "Second" && b.summary?.provider == "claude-code")
+        require(model.settings == settings)
+        require(try await model.store.settings() == settings)
+        let failed = try await send(["summarize", "b", "--allow-remote", "--model", "unavailable"], to: model)
+        require(failed.isSuccess)
+        let final = try await finished("b")
+        require(final.status == .error && final.error?.contains("42") == true && final.summary == b.summary)
+        require(await model.saveSettings(initial))
     }
 }

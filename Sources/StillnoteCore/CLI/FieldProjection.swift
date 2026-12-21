@@ -8,7 +8,8 @@ public struct FieldProjection: Sendable {
 
     init(_ raw: String, command: [String]) throws {
         list = command == ["list"]
-        let keys = list ? MeetingDigest.CodingKeys.allCases.map(\.rawValue) : MeetingPayload.CodingKeys.allCases.map(\.rawValue)
+        let keys = list ? MeetingDigest.CodingKeys.allCases.map(\.rawValue)
+            : MeetingPayload.CodingKeys.allCases.filter { $0 != .queuedSummary }.map(\.rawValue)
         var paths = Set(keys)
         if !list {
             func include(_ prefix: String, _ children: [String]) {

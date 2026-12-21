@@ -91,6 +91,7 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
     public var speakers: [SpeakerLine]
     public var segmentCount: Int
     public var summary: SummaryPayload?
+    public var queuedSummary: QueuedSummary?
     public var notes: String
     public var contextLinks: [ContextLink]
     public var cleanup: MeetingCleanup?
@@ -113,6 +114,7 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
         case updatedAt = "updated_at"
         case segmentCount = "segment_count"
         case truncated, paths
+        case queuedSummary = "queued_summary"
         case nextOffset = "next_offset"
         case contextLinks = "context_links"
         case hasVideo = "has_video"

@@ -114,6 +114,11 @@ public enum CommandCatalog {
         ),
         CommandSpec(path: ["settings", "show"], summary: CommandSettings.help, valueOptions: ["section"]),
         CommandSpec(
+            path: ["settings", "set"],
+            summary: "Change one local preference. Keys: " + CommandSettings.Writable.allCases.map(\.rawValue).joined(separator: ", "),
+            positionals: ["key", "value"], requiresApp: true
+        ),
+        CommandSpec(
             path: ["stats"],
             summary: "Total saved meeting time by local creation date, optionally grouped by day, week or month.",
             valueOptions: ["since", "until", "speaker", "by"]
@@ -315,8 +320,9 @@ public enum CommandCatalog {
         ),
         CommandSpec(
             path: ["summarize"],
-            summary: "Summarize one meeting with the configured agent. Needs --allow-remote.",
+            summary: "Summarize one meeting with the configured agent. --model and --effort apply once. Needs --allow-remote.",
             positionals: ["meeting"],
+            valueOptions: ["model", "effort"],
             booleanOptions: ["allow-remote"],
             requiresApp: true
         ),

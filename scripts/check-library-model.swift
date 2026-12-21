@@ -149,6 +149,8 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.libraryItem("deleted")?.duration == 1)
         require(FileManager.default.fileExists(atPath: paths.audioURL("deleted").path))
         try await checkImportAndRecovery(model)
+        try await checkCommandSettings(model)
+        try await checkSummaryOverrides(model)
         try writeSession("discarded", paths: paths)
         await model.recorder.recover()
         // A confirmation left open for an earlier recording must not discard this one.

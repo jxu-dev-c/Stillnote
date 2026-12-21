@@ -84,7 +84,9 @@ Import reads a local file accessible to the app under the same macOS account and
 into the library. Movies are kept as audio sources. Importing does not ask a remote provider
 to summarize. The saved ID remains available even when local speech is unavailable.
 `settings show` returns selected persisted options, including hot words, without prompts, keys
-or environment variables. Treat personalized vocabulary as private.
+or environment variables. Treat personalized vocabulary as private. Only transcription mode,
+hot words and three local cleanup options are writable. Enabling trim can remove audio permanently
+from the start or end of future saved recordings.
 
 The optional `stillnote mcp` bridge uses the same opt-out and passes private results to the
 client that launched it. That client can store or forward them to an external service. Choose

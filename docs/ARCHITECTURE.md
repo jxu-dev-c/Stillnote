@@ -326,6 +326,14 @@ accepted cancellation separately from the job's eventual stopped stage. Import a
 share local probing, copying and optional queuing. Confirmed deletion uses the app's archive
 transaction. Settings reads select explicit fields from a non-persisting migration.
 
+The server checks action references again inside the store mutation. A no-op checkbox request
+preserves the document timestamp. Media inspection reads the original paths without creating
+links. WAV export uses the split writer's bounded frame copy, stages outside the library and
+publishes with an exclusive rename. Preference writes use an explicit key enum, apply a single
+validated change to current settings and verify the revision and persisted value before returning.
+A consented `summarize` captures a copy of the current provider settings with optional per-request
+model and effort overrides. The queue uses that snapshot without changing app preferences.
+
 The CLI target alone links the [official Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk/tree/1.0.0)
 for stdio framing, negotiation and lifecycle. Its macOS 15 minimum matches the app, it builds
 into the bundled helper with Swift 6.2.3+, and packaging collects the dependency licenses.

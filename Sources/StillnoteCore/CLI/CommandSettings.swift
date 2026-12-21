@@ -76,3 +76,50 @@ public enum CommandSettings {
         return try .success(lines.joined(separator: "\n"), result)
     }
 }
+
+extension CommandSettings {
+    /// CLI writes intentionally cover fewer settings than reads. A new app preference
+    /// cannot become writable unless it is listed and validated here.
+    public enum Writable: String, CaseIterable, Sendable {
+        case mode = "transcription.mode"
+        case hotWords = "transcription.hot_words"
+        case trimRecording = "cleanup.trim_recording"
+        case suppressNonSpeech = "cleanup.suppress_non_speech"
+        case sensitivity = "cleanup.sensitivity"
+
+        public func applying(_ text: String, to original: AppSettings) throws -> AppSettings {
+            var settings = original
+            switch self {
+            case .mode:
+                guard let mode = TranscriptionMode(rawValue: text) else {
+                    throw CLIError.usage("Use quality, balanced or low-memory for transcription.mode.")
+                }
+                settings.transcription.mode = mode
+            case .hotWords:
+                guard let words = try? JSONDecoder().decode([String].self, from: Data(text.utf8)) else {
+                    throw CLIError.usage("Use a JSON array of strings for transcription.hot_words.")
+                }
+                settings.transcription.hotWords = TranscriptionSettings.normalizeHotWords(words)
+            case .trimRecording, .suppressNonSpeech:
+                guard text == "true" || text == "false" else { throw CLIError.usage("Use true or false for \(rawValue).") }
+                if self == .trimRecording { settings.cleanup.trimRecording = text == "true" }
+                else { settings.cleanup.suppressNonSpeech = text == "true" }
+            case .sensitivity:
+                guard let sensitivity = CleanupSensitivity(rawValue: text) else {
+                    throw CLIError.usage("Use conservative, balanced or aggressive for cleanup.sensitivity.")
+                }
+                settings.cleanup.sensitivity = sensitivity
+            }
+            return settings
+        }
+
+        public func confirmation(expected: AppSettings, current: AppSettings, persisted: AppSettings) throws -> CLIResponse {
+            let keys = rawValue.components(separatedBy: ".")
+            func value(_ settings: AppSettings) -> Value? { sections(settings)[keys[0]]?[keys[1]] }
+            guard let saved = value(persisted), saved == value(expected), saved == value(current) else {
+                throw CLIError.busy("This setting changed during the save. Check the current value in Settings.")
+            }
+            return try .success("\(rawValue) = \(saved.label)", ["key": Value.text(rawValue), "value": saved])
+        }
+    }
+}

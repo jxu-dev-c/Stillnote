@@ -55,6 +55,7 @@ the signed app bundle, not to whatever launched the CLI.
 | `stillnote import <file>` | `--title`, `--language`, `--speakers`, `--wait` |
 | `stillnote actions set-status <meeting> <item-ref> done\|open` | Get the reference from the current action list. |
 | `stillnote meeting delete <meeting>` | `--yes` required after confirmation |
+| `stillnote settings set <key> <value>` | One of the five local preferences below |
 | `stillnote meeting rename <meeting>` | `--title <text>` (required) |
 | `stillnote link add <meeting> <url>` | `--title <text>` (blank requests the page title) |
 | `stillnote link remove <meeting> <url>` | — |
@@ -62,7 +63,7 @@ the signed app bundle, not to whatever launched the CLI.
 | `stillnote notes set <meeting>` | `--text <notes>` *or* `--stdin` |
 | `stillnote transcribe <meeting>` | `--language`, `--speakers`, `--wait` |
 | `stillnote transcribe cancel <meeting>` | — |
-| `stillnote summarize <meeting>` | `--allow-remote` (required) |
+| `stillnote summarize <meeting>` | `--allow-remote` (required), `--model`, `--effort` |
 | `stillnote name <meeting>` | `--allow-remote` (required) |
 | `stillnote process [<meeting>]` | a meeting *or* `--all`; `--allow-remote` (required unless `--dry-run`), `--dry-run`, `--no-split`, `--keep-title`; with `--all`: `--status`, `--since`, `--until`, `--limit` |
 | `stillnote record status` | — |
@@ -138,6 +139,32 @@ For `process --all` only `ready`, `transcribed`, or `error`; without it, `proces
 both sides are literal: `$1` stays `$1` and `(a)` matches those three characters.
 
 **`--`** — everything after it is a positional, for text that starts with `--`.
+
+## Single-summary overrides
+
+Only `summarize` accepts a one-time `--model` and `--effort`. Both use the configured provider.
+Omitted values use the saved settings. A blank model resolves to the provider default.
+Codex accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Claude Code accepts
+`low`, `medium`, `high`, `xhigh` and `max`. Local validation cannot establish account access.
+Always require consent for the specific request. A provider failure leaves an error on the
+meeting and does not silently select another model.
+
+## Local preferences
+
+Only these keys are writable. The app checks the same allowlist for direct requests.
+
+| Key | Value |
+| --- | --- |
+| `transcription.mode` | `quality`, `balanced` or `low-memory` |
+| `transcription.hot_words` | JSON array of strings. Whitespace, blanks and exact duplicates are normalized. Use `[]` to clear. |
+| `cleanup.trim_recording` | `true` or `false` |
+| `cleanup.suppress_non_speech` | `true` or `false` |
+| `cleanup.sensitivity` | `conservative`, `balanced` or `aggressive` |
+
+These preferences apply to future saves and jobs. Trimming can permanently remove quiet audio
+at the ends of future recordings. Existing files and queued transcriptions keep their prior settings.
+Providers, prompts, capture, automatic remote tagging and the command interface itself are outside
+the write allowlist.
 
 ## Transcription jobs and recovery
 

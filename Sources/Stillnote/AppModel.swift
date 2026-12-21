@@ -826,12 +826,14 @@ final class AppModel {
 
     /// With `thenNameWithSuffix`, a saved summary is followed by automatic naming (see
     /// `suggestTitle`); a summary that never starts or fails leaves the title alone.
-    func summarize(_ id: String, allowRemote: Bool, thenNameWithSuffix suffix: String? = nil) async {
+    @discardableResult
+    func summarize(_ id: String, allowRemote: Bool, thenNameWithSuffix suffix: String? = nil,
+                   requestSettings: SummarySettings? = nil) async -> Meeting? {
         guard !splittingMeetings.contains(id), !startingSummaries.contains(id),
-              !startingTranscriptions.contains(id) else { return }
+              !startingTranscriptions.contains(id) else { return nil }
         startingSummaries.insert(id)
         defer { startingSummaries.remove(id) }
-        guard let saved = try? await store.get(id) else { return }
+        guard let saved = try? await store.get(id) else { return nil }
         // Notes autosave shortly after typing stops. A summary started sooner, or after a failed
         // save, must not quietly use older notes.
         let notesSaved = await NotesDraft.flush(meetingID: id, savedText: saved.notes) { pending in
@@ -840,25 +842,25 @@ final class AppModel {
         guard notesSaved else {
             alertMessage = "Your latest notes couldn't be saved, so the summary would miss them. "
                 + "Save them on the Context tab, then retry."
-            return
+            return nil
         }
-        guard let meeting = try? await store.get(id), !splittingMeetings.contains(id) else { return }
+        guard let meeting = try? await store.get(id), !splittingMeetings.contains(id) else { return nil }
         guard !meeting.status.isBusy else {
             alertMessage = "This meeting is processing. Wait for it to finish."
-            return
+            return nil
         }
         guard !meeting.segments.isEmpty else {
             alertMessage = "Create a transcript before generating a summary."
-            return
+            return nil
         }
         let videoPath = meeting.hasVideo ? paths.videoURL(id) : nil
-        guard await edit(id, {
+        guard let queued = await edit(id, {
             $0.status = .summarizing
             $0.progress = 0
             $0.stage = "Queued for summary"
             $0.error = nil
-        }) != nil else { return }
-        let settings = settings.summary
+        }) else { return nil }
+        let settings = requestSettings ?? settings.summary
         let snapshot = meeting
         let resolvedVideoPath = videoPath
         // Agent jobs don't touch the GPU, so they take an agent slot instead of waiting behind
@@ -873,6 +875,7 @@ final class AppModel {
                 )
             }
         }
+        return queued
     }
 
     private func runSummary(
@@ -991,6 +994,26 @@ final class AppModel {
             if settingsRevision == revision { report(error) }
             return false
         }
+    }
+
+    /// Publish the delta immediately like a UI edit, so subsequent edits include it. The
+    /// ordinary save path treats a superseded revision as success for a UI caller. A command
+    /// must additionally verify its own revision and read back the exact normalized value.
+    func setPreference(_ key: CommandSettings.Writable, value: String) async throws -> CLIResponse {
+        let previous = settings
+        let updated = try key.applying(value, to: previous)
+        settings = updated
+        settingsRevision += 1
+        let revision = settingsRevision
+        guard await saveSettings(updated, revision: revision, previousModel: previous.transcription.model) else {
+            if revision == settingsRevision { settings = previous }
+            throw CLIError.failed("The preference could not be saved.")
+        }
+        let persisted = try await store.settings()
+        guard revision == settingsRevision else {
+            throw CLIError.busy("Another settings edit superseded this save. Check the current value in Settings.")
+        }
+        return try key.confirmation(expected: updated, current: settings, persisted: persisted)
     }
 
     /// Shows a settings change at once, then saves it. A failed save puts the earlier value back.

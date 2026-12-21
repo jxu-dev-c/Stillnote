@@ -299,6 +299,13 @@ that the speech model is not installed. If system audio was enabled and no audib
 playback was captured, the stop reply includes a nonfatal `warning` string. The microphone
 recording is still saved.
 
+## `summarize`
+
+A successful request queues work. The meeting result includes `queued_summary` with
+`provider`, `model` and `effort` for this run. Any existing `summary` is still the previous one.
+Read `summary show` after completion to see the saved provider and model. On failure check the
+meeting's `status` and `error`, even if a previous summary is still present.
+
 ## Import, waits and recovery
 
 - An import receipt includes `id`, `title` and `transcribing`. After record stop use `meeting_id`.
@@ -322,6 +329,9 @@ The result is keyed by section. With `--section`, only the named object is inclu
 | `recording` | `include_system_audio`, `split_threshold_minutes` |
 | `speaker_recognition` | `auto_tag_after_transcription` |
 | `tagging` | `auto_tag_after_summary`, `model` |
+
+`settings set` returns the single `key` and its normalized `value` after a persisted read-back.
+On a conflicting edit, check the current value with `settings show` before deciding what to do.
 
 These are saved preferences. No provider is launched or probed. With the command interface
 off, even offline reads and status return `unavailable`. Help and version remain local.

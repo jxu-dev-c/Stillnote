@@ -223,8 +223,10 @@ stillnote notes show <id> --json
 stillnote notes set <id> --stdin --json <<< "notes text"
 ```
 
-Generating a summary sends the transcript to the user's configured agent CLI, so it needs
-explicit consent:
+Generating a summary sends the transcript to the user's configured agent CLI. Get consent for
+that request. A user-requested one-time model and effort can be passed to `summarize` without
+changing defaults. Check the [provider limits](references/commands.md#single-summary-overrides)
+and distinguish a queued receipt from a finished summary.
 
 ```bash
 stillnote summarize <id> --allow-remote --json
@@ -282,6 +284,11 @@ stillnote transcribe aa11 --wait --timeout 1800 --json
 stillnote transcribe cancel aa11 --json
 stillnote show aa11 --json
 ```
+
+For a requested local preference change, check the saved section, use only an
+[allowed key](references/commands.md#local-preferences), then verify the returned value.
+For example, `stillnote settings set transcription.hot_words '["MLX","GPU"]' --json` replaces
+the list. Enabling recording trim can permanently shorten future saved audio.
 
 Each example is independent. Import copies a local file into the library and queues local
 transcription if available. Keep the returned ID. Never reimport just because speech was skipped.

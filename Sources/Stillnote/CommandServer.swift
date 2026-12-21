@@ -102,6 +102,12 @@ final class CommandServer {
             ))
         case ["devices"]:
             return try .success(render(model.capabilities), DevicesPayload(model.capabilities))
+        case ["settings", "set"]:
+            guard request.positionals.count == 2, request.values.isEmpty, request.flags.isEmpty,
+                  let key = CommandSettings.Writable(rawValue: request.positionals[0]) else {
+                throw CLIError.usage("Choose one writable preference from 'stillnote settings set --help'.")
+            }
+            return try await model.setPreference(key, value: request.positionals[1])
         case ["actions", "set-status"]:
             guard request.positionals.count == 3, ["open", "done"].contains(request.positionals[2]) else {
                 throw CLIError.usage("Give a meeting, an item reference and either done or open.")
@@ -653,19 +659,18 @@ final class CommandServer {
         // In the window, the person choosing a provider in Settings is the consent. A command may
         // come from an agent instead, so the flag keeps a summary from being sent on its behalf.
         try requireConsent(request, model: model, "Summarizing sends this transcript")
-        await model.summarize(meeting.id, allowRemote: true)
-        guard let queued = try? await model.store.get(meeting.id), queued.status == .summarizing else {
+        let options = try request.summarySettings(over: model.settings.summary)
+        guard let queued = await model.summarize(meeting.id, allowRemote: true, requestSettings: options) else {
             throw CLIError.failed(model.alertMessage ?? "The summary could not be queued.")
         }
-        return try meetingResponse(
-            "Queued a summary for '\(queued.title)' via \(model.settings.summary.provider.rawValue). "
+        let receipt = QueuedSummary(options)
+        return try CommandRunner.meetingResponse(
+            "Queued a summary for '\(queued.title)' via \(receipt.provider) (\(receipt.model), \(receipt.effort)). "
                 + "Check 'stillnote summary show \(queued.id)' shortly.",
-            queued
+            queued, tags: model.tags, queuedSummary: receipt
         )
     }
 
-    /// In the window, the person choosing a provider in Settings is the consent. A command may
-    /// come from an agent instead, so the flag keeps a transcript from being sent on its behalf.
     private func requireConsent(_ request: CLIRequest, model: AppModel, _ what: String) throws {
         guard request.has("allow-remote") else {
             throw CLIError.usage(

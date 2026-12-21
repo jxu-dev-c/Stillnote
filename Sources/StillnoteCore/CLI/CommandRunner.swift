@@ -514,8 +514,10 @@ public enum CommandRunner {
 
     static let staleWarning = "Notes or links changed since this summary was made."
 
-    public static func meetingResponse(_ message: String, _ meeting: Meeting, tags: [MeetingTag] = []) throws -> CLIResponse {
-        let payload = MeetingPayload(meeting, tags: tags)
+    public static func meetingResponse(_ message: String, _ meeting: Meeting, tags: [MeetingTag] = [],
+                                       queuedSummary: QueuedSummary? = nil) throws -> CLIResponse {
+        var payload = MeetingPayload(meeting, tags: tags)
+        payload.queuedSummary = queuedSummary
         return try .success(payload.summary?.stale == true ? message + "\n" + staleWarning : message, payload)
     }
 
