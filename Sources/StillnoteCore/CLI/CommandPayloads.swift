@@ -49,11 +49,40 @@ public struct TranscriptLine: Codable, Hashable, Sendable {
     }
 }
 
+/// Add the context check at the CLI boundary without changing a stored summary or export.
+public struct SummaryPayload: Codable, Hashable, Sendable {
+    public var value: MeetingSummary
+    public var stale: Bool
+
+    enum CodingKeys: String, CodingKey { case stale }
+
+    init(_ value: MeetingSummary, stale: Bool) {
+        self.value = value
+        self.stale = stale
+    }
+
+    public init(from decoder: Decoder) throws {
+        value = try MeetingSummary(from: decoder)
+        stale = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Bool.self, forKey: .stale) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(stale, forKey: .stale)
+    }
+}
+
 public struct MeetingPayload: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var createdAt: String
     public var updatedAt: String
+    public var recordedAt: String?
+    public var source: MeetingSource?
+    public var automaticTitle: Bool
+    public var progress: Double
+    public var speakerCount: Int?
     public var duration: Double
     public var status: MeetingStatus
     public var stage: String
@@ -61,7 +90,7 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
     public var language: String
     public var speakers: [SpeakerLine]
     public var segmentCount: Int
-    public var summary: MeetingSummary?
+    public var summary: SummaryPayload?
     public var notes: String
     public var contextLinks: [ContextLink]
     public var cleanup: MeetingCleanup?
@@ -73,6 +102,10 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, duration, status, stage, error, language, speakers, summary, notes, cleanup, segments, tags
+        case source, progress
+        case recordedAt = "recorded_at"
+        case automaticTitle = "automatic_title"
+        case speakerCount = "speaker_count"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case segmentCount = "segment_count"
@@ -80,12 +113,17 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
         case hasVideo = "has_video"
     }
 
-    public init(_ meeting: Meeting, includeSegments: Bool, speakerFilter: String? = nil, tags: [MeetingTag] = []) {
+    public init(_ meeting: Meeting, tags: [MeetingTag] = []) {
         id = meeting.id
         self.tags = MeetingTag.names(of: meeting.tagIDs, in: tags)
         title = meeting.title
         createdAt = meeting.createdAt
         updatedAt = meeting.updatedAt
+        recordedAt = meeting.recordedAt
+        source = meeting.source
+        automaticTitle = meeting.automaticTitle
+        progress = meeting.progress
+        speakerCount = meeting.speakerCount
         duration = meeting.duration
         status = meeting.status
         stage = meeting.stage
@@ -98,19 +136,11 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
             )
         }
         segmentCount = meeting.segments.count
-        summary = meeting.summary
+        summary = meeting.summary.map { SummaryPayload($0, stale: meeting.summaryContextChanged) }
         notes = meeting.notes
         contextLinks = meeting.contextLinks
         cleanup = meeting.cleanup
         hasVideo = meeting.hasVideo
-        if includeSegments {
-            let needle = speakerFilter?.lowercased()
-            segments = meeting.segments.filter { segment in
-                guard let needle, !needle.isEmpty else { return true }
-                return meeting.speakerName(segment.speaker).lowercased().contains(needle)
-                    || segment.speaker.lowercased().contains(needle)
-            }.map { TranscriptLine($0, in: meeting) }
-        }
     }
 }
 

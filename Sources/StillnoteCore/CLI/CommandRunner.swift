@@ -26,6 +26,8 @@ public enum CommandRunner {
             return try await show(request, store: store)
         case ["search"]:
             return try await search(request, store: store)
+        case ["actions", "list"]:
+            return try await actions(request, store: store)
         case ["export"]:
             return try await export(request, store: store)
         case ["summary", "show"]:
@@ -118,15 +120,13 @@ public enum CommandRunner {
         guard let reference = request.positionals.first else {
             throw CLIError.usage("Name a meeting, or use 'latest'.")
         }
-        return try MeetingQuery.resolve(reference, in: try await store.list())
+        return try await store.resolveMeeting(reference)
     }
 
     static func show(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
-        let payload = MeetingPayload(
-            meeting, includeSegments: request.has("segments"), speakerFilter: request.value("speaker"),
-            tags: try await store.tags()
-        )
+        var payload = MeetingPayload(meeting, tags: try await store.tags())
+        try payload.selectSegments(request, in: meeting)
         return try .success(render(payload), payload)
     }
 
@@ -146,7 +146,8 @@ public enum CommandRunner {
                     + "\(Formatting.duration(cleanup.tail)) tail"
             )
         }
-        if let summary = payload.summary {
+        if let summary = payload.summary?.value {
+            if payload.summary?.stale == true { lines.append(staleWarning) }
             lines += ["", "Summary (\(summary.provider), \(summary.model)):", summary.overview]
             if !summary.keyPoints.isEmpty {
                 lines += ["", "Key points:"] + summary.keyPoints.map { "  - \($0)" }
@@ -156,7 +157,7 @@ public enum CommandRunner {
             }
             if !summary.actionItems.isEmpty {
                 lines += ["", "Action items:"] + summary.actionItems.map { item in
-                    var text = "  - \(item.text)"
+                    var text = "  [\(item.completed == true ? "x" : " ")] \(item.text)"
                     if let owner = item.owner { text += " (owner: \(owner))" }
                     if let due = item.due { text += " (due: \(due))" }
                     return text
@@ -239,7 +240,7 @@ public enum CommandRunner {
 
     static func summaryShow(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
-        let payload = MeetingPayload(meeting, includeSegments: false, tags: try await store.tags())
+        let payload = MeetingPayload(meeting, tags: try await store.tags())
         let message = meeting.summary == nil ? "\(meeting.title) has no summary yet." : render(payload)
         return try .success(message, payload)
     }
@@ -477,8 +478,11 @@ public enum CommandRunner {
         return CLIResponse(code: .ok, message: lines.joined(separator: "\n"), payload: try CLIJSON(payload))
     }
 
+    static let staleWarning = "Notes or links changed since this summary was made."
+
     public static func meetingResponse(_ message: String, _ meeting: Meeting, tags: [MeetingTag] = []) throws -> CLIResponse {
-        try .success(message, MeetingPayload(meeting, includeSegments: false, tags: tags))
+        let payload = MeetingPayload(meeting, tags: tags)
+        return try .success(payload.summary?.stale == true ? message + "\n" + staleWarning : message, payload)
     }
 
     public static func processResponse(_ payload: ProcessPayload) throws -> CLIResponse {

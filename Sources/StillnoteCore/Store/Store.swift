@@ -295,6 +295,10 @@ public actor Store {
     }
 
     public func resolveMeeting(_ reference: String) throws -> Meeting {
+        // Pre-index libraries still support read-only commands without a migration.
+        if readOnly, try !hasTable("meeting_library") {
+            return try MeetingQuery.resolve(reference, in: list())
+        }
         let record = try MeetingQuery.resolve(reference, in: libraryRows().map(\.record))
         return try get(record.id)
     }
@@ -390,9 +394,9 @@ public actor Store {
     /// Read-modify-write inside the actor so concurrent job progress and user edits
     /// interleave safely without one clobbering the other's fields.
     @discardableResult
-    public func update(_ id: String, _ mutate: (inout Meeting) -> Void) throws -> Meeting {
+    public func update(_ id: String, _ mutate: (inout Meeting) throws -> Void) throws -> Meeting {
         var meeting = try get(id)
-        mutate(&meeting)
+        try mutate(&meeting)
         meeting.updatedAt = Meeting.now()
         try execute("UPDATE meetings SET data=? WHERE id=?", [try encoded(meeting), id])
         return meeting

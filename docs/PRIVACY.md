@@ -71,6 +71,10 @@ Generating a summary requires separate approval.
 `stillnote summarize` requires an explicit `--allow-remote`, so an agent cannot send a transcript
 to a provider CLI without consent on that command.
 
+On a saved meeting, `link add` with an omitted or blank title makes the same best-effort HTTP(S)
+request as the app editor. The site can see the requested URL and your network address. Supply
+a title to avoid that lookup. Saving a link or a manual title does not contact a summary provider.
+
 A file named `cli.sock` may remain in the data folder after Stillnote quits. It carries no
 content; the next launch reclaims it once a connection proves nothing is listening.
 

@@ -316,6 +316,13 @@ creates nothing and rejects writes — when the app is closed. Write and record 
 that the app must be open rather than opening a second writer. The CLI resolves paths with
 `Paths.resolve`, never `Paths.standard`, which can adopt a development checkout's data.
 
+Single-meeting reads use the library metadata to resolve references before loading one document.
+Pre-index read-only stores fall back to the full documents. The CLI adds summary staleness only
+when encoding detail. Transcript windows select whole overlapping segments on saved playback
+time. Action references combine a digest of the meeting ID and ordered summary (excluding
+checkbox state) with the item position. Manual titles and saved links use the same validated
+edits as the UI, with validation repeated inside the store update after asynchronous work.
+
 Transcript replacement, search, date ranges, and meeting references live in Core so they are
 covered by tests, which can reach neither the app nor the CLI target. The policy that a transcript
 correction invalidates the summary drawn from it is `TranscriptEdit.finish`, called by both the

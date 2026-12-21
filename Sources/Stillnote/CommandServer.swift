@@ -108,6 +108,8 @@ final class CommandServer {
             ))
         case ["devices"]:
             return try .success(render(model.capabilities), DevicesPayload(model.capabilities))
+        case ["meeting", "rename"], ["link", "add"], ["link", "remove"]:
+            return try await editMeeting(request, model: model)
         case ["transcript", "replace"]:
             return try await replace(request, model: model)
         case ["transcript", "set"]:
@@ -201,6 +203,27 @@ final class CommandServer {
             ? ["  (none found)"]
             : capabilities.displays.map { "  \($0.id)  \($0.name)" }
         return lines.joined(separator: "\n")
+    }
+
+    private func editMeeting(_ request: CLIRequest, model: AppModel) async throws -> CLIResponse {
+        let meeting = try await resolve(request, model: model)
+        do {
+            if request.command == ["meeting", "rename"] {
+                guard let title = request.value("title") else { throw CLIError.usage("Give --title <text>.") }
+                let saved = try await model.renameMeeting(meeting.id, title: title)
+                return try meetingResponse("Renamed the meeting to '\(saved.title)'.", saved)
+            }
+            guard request.positionals.count == 2 else { throw CLIError.usage("Give a meeting and link URL.") }
+            let address = request.positionals[1]
+            if request.command == ["link", "add"] {
+                let saved = try await model.saveLink(meeting, address: address, title: request.value("title") ?? "")
+                return try meetingResponse("Added the link to '\(saved.title)'.", saved)
+            }
+            let saved = try await model.removeLink(meeting.id, address: address)
+            return try meetingResponse("Removed the link from '\(saved.title)'.", saved)
+        } catch let error as ValidationError {
+            throw CLIError.usage(error.message)
+        }
     }
 
     // MARK: - Transcript

@@ -54,7 +54,7 @@ stillnote summary show aa11 --json
 stillnote search "deadline" --in transcript --speaker Jackson --since 2026-05 --until 2026-05 --json
 
 # One speaker's lines only
-stillnote show aa11 --segments --speaker Jackson --json
+stillnote show aa11 --segments --speaker Jackson --from 01:30 --to 03:00 --json
 ```
 
 **You must convert relative dates yourself.** `--since` and `--until` take `YYYY-MM-DD` or
@@ -88,6 +88,21 @@ If the installed catalog lacks a command or flag, use the corresponding app cont
 
 `speaker delete` removes a profile. `record discard` permanently discards an active capture.
 Neither deletes a saved meeting.
+
+## Saved meetings and follow-ups
+
+```bash
+stillnote actions list --since 2026-09 --until 2026-09 --owner Jackson --json
+stillnote meeting rename aa11 --title "Roadmap review" --json
+stillnote link add aa11 https://example.test/agenda --title "Agenda" --json
+stillnote link remove aa11 https://example.test/agenda --json
+```
+
+Check item coverage and `meetings_without_summary`. Include only open items when asked for
+outstanding work. `meeting rename` saves a manual title locally. `name` asks the configured
+provider to generate one. Use `process --keep-title` to avoid retitling a backlog.
+A blank or omitted link title requests the web page to look up its title. Supply a label to avoid
+that lookup. Context edits preserve the summary. Check `summary.stale` before relying on it.
 
 ## Correcting a transcript
 

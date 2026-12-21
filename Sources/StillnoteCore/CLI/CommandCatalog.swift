@@ -93,7 +93,7 @@ public enum CommandCatalog {
             path: ["show"],
             summary: "Show one meeting: its summary, notes, speakers, and optionally its transcript.",
             positionals: ["meeting"],
-            valueOptions: ["speaker"],
+            valueOptions: ["speaker", "from", "to"],
             booleanOptions: ["segments"]
         ),
         CommandSpec(
@@ -110,9 +110,30 @@ public enum CommandCatalog {
             valueOptions: ["format", "out"]
         ),
         CommandSpec(
+            path: ["actions", "list"],
+            summary: "List saved action items, including checked items, by meeting creation date.",
+            valueOptions: ["meeting", "owner", "since", "until", "limit"],
+            booleanOptions: ["all"]
+        ),
+        CommandSpec(
             path: ["summary", "show"],
             summary: "Show one meeting's summary.",
             positionals: ["meeting"]
+        ),
+        CommandSpec(
+            path: ["meeting", "rename"],
+            summary: "Set a saved meeting's title without a provider.",
+            positionals: ["meeting"], valueOptions: ["title"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["link", "add"],
+            summary: "Attach an HTTP(S) link. A blank title requests the page title.",
+            positionals: ["meeting", "url"], valueOptions: ["title"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["link", "remove"],
+            summary: "Remove a saved context link.",
+            positionals: ["meeting", "url"], requiresApp: true
         ),
         CommandSpec(
             path: ["summary", "set"],

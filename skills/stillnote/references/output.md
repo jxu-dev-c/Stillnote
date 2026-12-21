@@ -27,7 +27,8 @@ The other codes are `unavailable`, `not_ready`, `requires_app`, `ambiguous`, `bu
   "meetings": [
     { "id": "aa11bb22cc33", "title": "Product launch planning",
       "created_at": "2026-09-08T15:04:05.100+00:00", "duration": 2412.0,
-      "status": "complete", "speakers": ["Jackson", "Priya"], "segments": 148,
+      "updated_at": "2026-09-08T16:00:00Z", "automatic_title": false, "source": "import",
+      "status": "complete", "progress": 100, "speaker_count": 2, "speakers": ["Jackson", "Priya"], "segments": 148,
       "has_summary": true, "has_notes": true, "tags": ["Product", "Engineering"] } ] }
 ```
 
@@ -36,18 +37,24 @@ length of this page's array. `has_more` indicates that more meetings remain.
 `status` is `ready`, `transcribing`, `transcribed`, `summarizing`, `complete`, or `error`.
 `duration` is seconds. Newest first. `tags` are tag names in the order they were applied, empty when untagged.
 
+List and detail include `updated_at` and `progress` (0–100 percent). `speaker_count` is the
+configured count when specified. `speakers` lists observed speakers. `recorded_at` is the start
+of the kept recording when known. `source` is `import` or `recording` when available.
+`automatic_title` covers placeholders, filename fallbacks and generated titles.
+
 ## `show`, `summary show`, and anything that changed one meeting
 
 ```json
 { "id": "aa11bb22cc33", "title": "Product launch planning",
   "created_at": "…", "updated_at": "…", "duration": 2412.0,
-  "status": "complete", "stage": "Summary ready",
+  "status": "complete", "stage": "Summary ready", "progress": 100,
+  "automatic_title": false, "source": "import", "speaker_count": 2,
   "language": "en", "has_video": false, "segment_count": 148, "tags": ["Product"],
   "speakers": [ { "id": "speaker_1", "name": "Jackson", "profile": true } ],
   "summary": { "overview": "…", "key_points": ["…"], "decisions": ["…"],
                "action_items": [ { "text": "…", "owner": "Jackson", "due": "2026-09-20", "completed": true } ],
                "provider": "codex", "model": "gpt-5-codex", "generated_at": "…",
-               "context_fingerprint": "…" },
+               "context_fingerprint": "…", "stale": false },
   "notes": "…",
   "context_links": [ { "url": "https://…", "title": "…" } ],
   "cleanup": { "original_duration": 2600.0, "head": 120.0, "tail": 68.0, "applied_at": "…" },
@@ -60,7 +67,9 @@ length of this page's array. `has_more` indicates that more meetings remain.
 `show` and `summary show` include tag names, notes and links even without a summary.
 An action item is open when `completed` is absent or false.
 `summary.context_fingerprint` identifies the notes and links the summary was made from; it is
-absent on summaries set with `summary set` or made before summaries used them.
+optional on manually supplied or older summaries. `summary.stale` is true when the notes or links
+now differ from that fingerprint. Without one, it is false. A transcript correction clears the
+summary instead.
 `speakers[].profile` is true when the name comes from a reusable speaker profile.
 `speakers[].voice_match` is present when Stillnote linked that profile by voice and nobody has
 confirmed it yet; it is the match's similarity, 0–1. Assigning the speaker removes it.
@@ -69,6 +78,19 @@ removed — that trim cannot be undone.
 
 Use `segments[].id` as the `--segment` value for `transcript set`, and `speakers[].id` as the
 `--speaker` value for `speaker rename` and `speaker assign`.
+
+## `actions list`
+
+```json
+{"count":1,"returned":1,"total":1,"has_more":false,"meetings_without_summary":1,
+ "items":[{"meeting_id":"aa11","title":"Planning","created_at":"2026-09-08T12:00:00Z",
+ "item_ref":"…-0","text":"Send draft","owner":"Jo","due":"next Tuesday","completed":false}]}
+```
+
+Counts refer to items, in summary order within each meeting. `owner` and `due` are optional.
+Filter for `completed == false` to find open items. Preserve the opaque `item_ref` with its
+`meeting_id`. The reference distinguishes duplicates and depends on the ordered summary.
+Meetings without a saved summary contribute no extracted items.
 
 ## `speaker list`, `speaker show`, and anything that changed a profile
 

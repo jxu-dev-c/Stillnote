@@ -10,11 +10,12 @@ Use actual IDs from each result in place of `aa11`. These recipes only read loca
 
 ```bash
 stillnote list --since 2026-09-07 --until 2026-09-13 --json
+stillnote actions list --since 2026-09-07 --until 2026-09-13 --json
 stillnote summary show aa11 --json
 stillnote search "draft" --in transcript --since 2026-09-07 --until 2026-09-13 --json
 ```
 
-Check meeting coverage and which meetings have summaries. Separate checked items from open
+Check meeting and item coverage separately, including `meetings_without_summary`. Separate checked items from open
 ones (missing completion means open). Verify each supporting passage. Return meeting ID,
 passage, task, stated owner and stated due date. Leave missing details unspecified.
 An unsummarized meeting can still contain follow-ups. Never generate a summary implicitly.

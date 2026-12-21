@@ -318,10 +318,9 @@ struct MeetingDetailView: View {
         pendingTitle = cleaned
         let meetingID = meeting.id
         Task {
-            await model.edit(meetingID) {
-                $0.title = cleaned
-                $0.automaticTitle = false
-            }
+            do { try await model.renameMeeting(meetingID, title: cleaned) }
+            catch StoreError.notFound { /* The detail disappeared during deletion. */ }
+            catch { model.report(error) }
             if pendingTitle == cleaned { pendingTitle = nil }
         }
     }

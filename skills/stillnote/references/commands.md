@@ -14,9 +14,10 @@ These read the library directly when the command interface is enabled. Help and 
 | --- | --- |
 | `stillnote status` | — |
 | `stillnote list` | `--all`, `--limit`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
-| `stillnote show <meeting>` | `--segments`, `--speaker` |
+| `stillnote show <meeting>` | `--segments`, `--speaker`, `--from`, `--to` |
 | `stillnote search <query>` | `--all`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
 | `stillnote export <meeting>` | `--format md\|txt\|srt\|json`, `--out <path>` |
+| `stillnote actions list` | `--meeting`, `--owner`, `--since`, `--until`, `--limit`, `--all` |
 | `stillnote summary show <meeting>` | — |
 | `stillnote notes show <meeting>` | — |
 | `stillnote speaker list` | — |
@@ -46,6 +47,9 @@ the signed app bundle, not to whatever launched the CLI.
 | `stillnote tag apply <meeting>` | `--tag <tag>` (required) |
 | `stillnote tag remove <meeting>` | `--tag <tag>` (required) |
 | `stillnote tag auto [<meeting>]` | a meeting *or* `--all`; `--allow-remote` (required), `--dry-run` |
+| `stillnote meeting rename <meeting>` | `--title <text>` (required) |
+| `stillnote link add <meeting> <url>` | `--title <text>` (blank requests the page title) |
+| `stillnote link remove <meeting> <url>` | — |
 | `stillnote summary set <meeting>` | `--overview <text>` *or* `--json-stdin` |
 | `stillnote notes set <meeting>` | `--text <notes>` *or* `--stdin` |
 | `stillnote transcribe <meeting>` | `--language`, `--speakers` |
@@ -79,6 +83,15 @@ the start of its unit and `--until` the end, so `--since 2026-05 --until 2026-05
 
 **`search --speaker`** — searches only transcript segments attributed to the matching speaker.
 Title, summary, and notes matches are omitted because they have no speaker attribution.
+
+**Transcript windows** use saved playback seconds, `MM:SS` or `HH:MM:SS`, with optional fractional
+seconds. With `--segments`, either end can be omitted. For `--from 1:30 --to 120`, an 85–95 s line
+is included whole. A line ending at 90 or starting at 120 is excluded. Speaker filters intersect
+the window. Without `--segments`, elapsed bounds on `show` are invalid.
+
+**Action items** come from existing summaries in meeting date order, newest first.
+`--owner` matches a case-insensitive substring. Omit it to include unowned items.
+The default cap is 50 items across all selected meetings. Use `--limit` or `--all`.
 
 **`--status`** — `ready`, `transcribing`, `transcribed`, `summarizing`, `complete`, `error`.
 For `process --all` only `ready`, `transcribed`, or `error`; without it, `process --all` takes

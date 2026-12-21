@@ -96,7 +96,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         await model.edit("b") { $0.progress = 42 }
         require(model.meetingSearchRevision == revision)
         require(model.selectedMeeting?.id == "a")
-        await model.edit("b") { $0.title = "Renamed" }
+        try await checkSavedEdits(model)
         require(model.meetingSearchRevision > revision)
         let matches = try await model.searchMeetings("renamed")
         require(matches == ["b"])

@@ -62,6 +62,12 @@ public struct MeetingDigest: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var createdAt: String
+    public var updatedAt: String
+    public var recordedAt: String?
+    public var source: MeetingSource?
+    public var automaticTitle: Bool
+    public var progress: Double
+    public var speakerCount: Int?
     public var duration: Double
     public var status: MeetingStatus
     public var speakers: [String]
@@ -73,7 +79,12 @@ public struct MeetingDigest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, duration, status, speakers, segments, tags
+        case source, progress
+        case recordedAt = "recorded_at"
+        case automaticTitle = "automatic_title"
+        case speakerCount = "speaker_count"
         case createdAt = "created_at"
+        case updatedAt = "updated_at"
         case hasSummary = "has_summary"
         case hasNotes = "has_notes"
     }
@@ -83,6 +94,12 @@ public struct MeetingDigest: Codable, Hashable, Sendable {
         self.tags = MeetingTag.names(of: meeting.tagIDs, in: tags)
         title = meeting.title
         createdAt = meeting.createdAt
+        updatedAt = meeting.updatedAt
+        recordedAt = meeting.recordedAt
+        source = meeting.source
+        automaticTitle = meeting.automaticTitle
+        progress = meeting.progress
+        speakerCount = meeting.speakerCount
         duration = meeting.duration
         status = meeting.status
         speakers = meeting.orderedSpeakerIDs().map { meeting.speakerName($0) }
@@ -132,7 +149,7 @@ public enum MeetingQuery {
             if let tagID = filter.tagID, !meeting.tagIDs.contains(tagID) { return false }
             return true
         }
-        result.sort { $0.createdAt > $1.createdAt }
+        result.sort { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
         if let limit = filter.limit, limit >= 0, result.count > limit { result = Array(result.prefix(limit)) }
         return result
     }
@@ -155,7 +172,7 @@ public enum MeetingQuery {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw CLIError.usage("Name a meeting, or use 'latest'.") }
         if trimmed.lowercased() == "latest" {
-            guard let latest = meetings.max(by: { $0.createdAt < $1.createdAt }) else {
+            guard let latest = meetings.max(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) else {
                 throw CLIError.notFound("There are no meetings yet.")
             }
             return latest

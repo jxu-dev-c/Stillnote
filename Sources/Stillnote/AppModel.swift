@@ -330,9 +330,7 @@ final class AppModel {
     func edit(_ id: String, _ mutate: @escaping (inout Meeting) -> Void) async -> Meeting? {
         guard !splittingMeetings.contains(id) else { return nil }
         do {
-            let updated = try await store.update(id, mutate)
-            await apply(updated)
-            return updated
+            return try await editChecked(id, mutate)
         } catch StoreError.notFound where removedMeetingIDs.contains(id) {
             // Deleted while a job was working on it; its result is dropped, not reported.
             return nil
@@ -340,6 +338,36 @@ final class AppModel {
             report(error)
             return nil
         }
+    }
+
+    /// Validate against the current document on the store actor. A rejected edit neither
+    /// advances updated_at nor sends a success response to the client.
+    @discardableResult
+    func editChecked(_ id: String, _ mutate: @escaping (inout Meeting) throws -> Void) async throws -> Meeting {
+        guard !splittingMeetings.contains(id) else { throw CLIError.busy("Wait for recording splitting to finish.") }
+        let updated = try await store.update(id, mutate)
+        await apply(updated)
+        return updated
+    }
+
+    @discardableResult
+    func renameMeeting(_ id: String, title: String) async throws -> Meeting {
+        try await editChecked(id) { try $0.setManualTitle(title) }
+    }
+
+    @discardableResult
+    func saveLink(_ meeting: Meeting, address: String, title: String, replacing original: ContextLink? = nil,
+                  lookup: (String) async -> String = LinkMetadata.pageTitle) async throws -> Meeting {
+        var link = try meeting.validatedLink(address, title: title, replacing: original)
+        if link.title.isEmpty {
+            link.title = String(await lookup(link.url).prefix(Validation.maxLinkTitleLength))
+        }
+        return try await editChecked(meeting.id) { try $0.saveLink(link, replacing: original) }
+    }
+
+    @discardableResult
+    func removeLink(_ id: String, address: String) async throws -> Meeting {
+        try await editChecked(id) { try $0.removeLink(address) }
     }
 
     /// Transcript and speaker corrections invalidate the summary they were drawn from. The
@@ -935,11 +963,9 @@ final class AppModel {
         }
         // The meeting may have been deleted while the provider was working.
         guard self.libraryItem(id) != nil else { return nil }
-        guard let named = await edit(id, { $0.applySuggestedTitle(title, suffix: suffix) }) else {
-            guard libraryItem(id) != nil else { return nil }
-            throw ValidationError("The new title could not be saved.")
-        }
-        return named
+        do {
+            return try await editChecked(id) { try $0.finishNaming(title, suffix: suffix, startedWith: meeting) }
+        } catch StoreError.notFound { return nil }
     }
 
     // MARK: - Settings and models
