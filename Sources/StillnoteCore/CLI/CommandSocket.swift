@@ -42,6 +42,7 @@ public enum CommandSocket {
     }
 
     static func setTimeout(_ descriptor: Int32, _ seconds: Double) {
+        let seconds = max(0.000001, seconds)
         var value = timeval(
             tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000)
         )
@@ -89,6 +90,11 @@ public final class CommandConnection: @unchecked Sendable {
             Darwin.close(descriptor)
             descriptor = -1
         }
+    }
+
+    /// Interrupt blocking I/O without relinquishing ownership of the file descriptor.
+    func interrupt() {
+        if descriptor >= 0 { Darwin.shutdown(descriptor, SHUT_RDWR) }
     }
 
     /// Reads up to the next newline. Returns nil when the peer closed without sending one.
@@ -148,6 +154,7 @@ public final class CommandConnection: @unchecked Sendable {
 /// already served and leaves it alone rather than stealing the name.
 public final class CommandListener: @unchecked Sendable {
     public let path: String
+    private let lock = NSLock()
     private var descriptor: Int32 = -1
 
     public init(path: String) throws {
@@ -185,17 +192,20 @@ public final class CommandListener: @unchecked Sendable {
 
     /// Blocks until a client connects. Returns nil once the listener is closed.
     public func accept(timeout: Double = 30) -> CommandConnection? {
-        while descriptor >= 0 {
-            let accepted = Darwin.accept(descriptor, nil, nil)
+        while true {
+            let socket = lock.withLock { descriptor }
+            guard socket >= 0 else { return nil }
+            let accepted = Darwin.accept(socket, nil, nil)
             if accepted >= 0 { return CommandConnection(descriptor: accepted, timeout: timeout) }
             if errno == EINTR || errno == ECONNABORTED { continue }
             return nil
         }
-        return nil
     }
 
     public func close() {
-        if descriptor >= 0 {
+        lock.withLock {
+            guard descriptor >= 0 else { return }
+            Darwin.shutdown(descriptor, SHUT_RDWR)
             Darwin.close(descriptor)
             descriptor = -1
             try? FileManager.default.removeItem(atPath: path)

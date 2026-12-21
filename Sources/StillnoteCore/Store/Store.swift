@@ -848,6 +848,18 @@ public actor Store {
 
     // MARK: - Settings
 
+    /// Read the persisted preference on every command. Older stores can lack settings.
+    /// Unreadable settings are not evidence that the user enabled command access.
+    func commandSettings() throws -> AppSettings {
+        if readOnly, try !hasTable("settings") { return AppSettings() }
+        guard let row = try documents("SELECT data FROM settings WHERE id=1").first else { return AppSettings() }
+        guard let object = try? JSONSerialization.jsonObject(with: row) as? [String: Any],
+              object["cli"] == nil || (object["cli"] as? [String: Any])?["enabled"] as? Bool != nil else {
+            throw CLIError.unavailable("The command interface preference could not be read.")
+        }
+        return AppSettings.migrating(from: object).settings
+    }
+
     public func settings() throws -> AppSettings {
         guard let row = try documents("SELECT data FROM settings WHERE id=1").first,
               let object = try? JSONSerialization.jsonObject(with: row) as? [String: Any]

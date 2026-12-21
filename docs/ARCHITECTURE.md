@@ -316,6 +316,24 @@ creates nothing and rejects writes — when the app is closed. Write and record 
 that the app must be open rather than opening a second writer. The CLI resolves paths with
 `Paths.resolve`, never `Paths.standard`, which can adopt a development checkout's data.
 
+`CommandService` admits up to eight connections and uses dispatch threads for blocking socket I/O.
+Shutdown interrupts blocked peers and cancels outstanding handlers. Reads (including both status
+commands) do not wait for the app's single CLI mutation permit. The permit spans suspension
+points. Recording stop, import and transcribe can optionally wait in the client, polling the
+saved ID via separate show requests until the deadline. A timeout never cancels a job.
+Each transcription run owns its follow-on work and cancellation state. The app records an
+accepted cancellation separately from the job's eventual stopped stage. Import and the picker
+share local probing, copying and optional queuing. Confirmed deletion uses the app's archive
+transaction. Settings reads select explicit fields from a non-persisting migration.
+
+The CLI target alone links the [official Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk/tree/1.0.0)
+for stdio framing, negotiation and lifecycle. Its macOS 15 minimum matches the app, it builds
+into the bundled helper with Swift 6.2.3+, and packaging collects the dependency licenses.
+`MeetingMCP` validates a fixed schema per tool, builds typed read requests directly and uses
+the same online/offline dispatch as the shell CLI. It has no generic command tool. Speaker
+results and segment results use output allowlists. An input message is limited to 128 KiB and
+a single tool's serialized result to 2 MiB.
+
 A meeting cursor is an opaque boundary on descending creation timestamp and ID. Total counts
 precede that boundary. Update filtering compares inclusive instants independently of creation
 dates. Transcript continuation counts filtered segments and budgets whole texts before rendering.

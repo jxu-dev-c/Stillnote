@@ -19,11 +19,17 @@ public enum AudioDecoder {
         let unreadable = SpeechError.message(
             "This file could not be read as audio. Try WAV, MP3, M4A, AAC, FLAC, or MP4."
         )
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
-            throw unreadable
-        }
-        guard let duration = try? await asset.load(.duration).seconds else { throw unreadable }
-        return duration.isFinite && duration > 0 ? duration : 0
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), let track = tracks.first,
+              let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0,
+              let reader = try? AVAssetReader(asset: asset) else { throw unreadable }
+        // A container can advertise audio even when the codec is unavailable.
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        guard reader.canAdd(output) else { throw unreadable }
+        reader.add(output)
+        defer { reader.cancelReading() }
+        guard reader.startReading(), let first = output.copyNextSampleBuffer(),
+              CMSampleBufferGetNumSamples(first) > 0 else { throw unreadable }
+        return duration
     }
 
     public static func decode(_ url: URL, to pcmURL: URL) async throws -> DecodedAudio {

@@ -14,12 +14,15 @@ public enum CommandRunner {
         if request.command == ["help"] { return help(request) }
         // A disabled server leaves no socket. Never mistake that for permission to read the
         // library directly. Check on each call, including long-lived clients.
-        guard try await store.settings().cli.enabled else {
+        let settings = try await store.commandSettings()
+        guard settings.cli.enabled else {
             throw CLIError.unavailable("Stillnote's command interface is switched off in Settings → Command line.")
         }
         switch request.command {
+        case ["settings", "show"]:
+            return try CommandSettings.show(settings, section: request.value("section"))
         case ["status"] where store.readOnly:
-            return try offlineStatus(paths: store.paths, meetings: try await store.list().count)
+            return try offlineStatus(paths: store.paths, meetings: try await store.queryMetadata().count)
         case ["list"]:
             return try await list(request, store: store)
         case ["show"]:

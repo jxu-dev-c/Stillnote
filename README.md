@@ -156,7 +156,11 @@ recording. Homebrew puts it on your `PATH`; otherwise call it at
 stillnote status
 stillnote list --speaker Jackson --since 2026-05 --until 2026-05
 stillnote search "product launch" --in summary
-stillnote show latest --segments
+stillnote show latest --segments --from 1:30 --to 3:00 --max-chars 2000
+stillnote actions list --owner Jackson
+stillnote stats --since 2026-05 --until 2026-05 --by week
+stillnote speaker talk-time latest
+stillnote settings show --section transcription
 stillnote transcript replace ANE AEM --all --dry-run   # count first
 stillnote transcript replace ANE AEM --all --whole-word
 stillnote speaker list
@@ -168,16 +172,37 @@ stillnote process --all --dry-run   # what transcribe → summarize → name wou
 stillnote help
 ```
 
-Reading works whether or not the app is open. Changing data and recording need Stillnote running:
-it is the only writer, so a correction made here shows up in the open window, and capture
-permissions belong to the app rather than to your terminal. Add `--json` to any command for
-structured output. Turn the whole interface off in **Settings → Command line**.
+Read commands work with the app open or closed. Turn off **Settings → Command line** to disable
+both paths. Changes and recording need the running app. Add `--json` for structured results.
+List and search return 50 and 20 meetings by default. Follow `next_cursor` with `--cursor`
+while `has_more` is true. The [command reference](skills/stillnote/references/commands.md)
+covers importing local files, waiting for transcription, cancellation and five-day recovery.
 
 Generating a summary sends the transcript to your configured agent CLI. The window uses the
 provider chosen in Settings without asking again, but a command may come from an agent, so it
 asks for consent explicitly: `stillnote summarize <id> --allow-remote`. The same goes for
 `stillnote name`, which titles a meeting, and `stillnote process`, which runs **Stop, Transcribe &
 Summarize** on meetings already in the library — one, or a whole backlog with `--all`.
+
+### Read-only MCP clients
+
+Configure a trusted MCP client to launch the bundled CLI over standard input and output.
+
+```json
+{
+  "mcpServers": {
+    "stillnote": {
+      "command": "/Applications/Stillnote.app/Contents/Helpers/stillnote",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The six tools list and search meetings, read detail or selected transcript segments, list
+speaker names and list existing action items. No network port is opened. The client receives
+private content and may forward it to a model or service. Only enable clients you trust.
+See the [privacy guide](docs/PRIVACY.md#the-stillnote-command).
 
 ### Agent skill
 

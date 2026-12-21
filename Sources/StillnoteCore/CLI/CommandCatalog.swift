@@ -58,6 +58,7 @@ public struct CLIInvocation: Sendable {
     public var request: CLIRequest
     public var wantsJSON: Bool
     public var projection: FieldProjection?
+    public var waitForTranscription = false
     public var timeout: Double
 
     public init(spec: CommandSpec, request: CLIRequest, wantsJSON: Bool, timeout: Double) {
@@ -80,6 +81,7 @@ public enum CommandCatalog {
             summary: "List every command, or describe one.",
             positionals: ["command?"]
         ),
+        CommandSpec(path: ["mcp"], summary: "Serve six read-only meeting tools over standard input and output."),
         CommandSpec(
             path: ["status"],
             summary: "Report whether the app is running, and what it is doing."
@@ -110,6 +112,7 @@ public enum CommandCatalog {
             positionals: ["meeting"],
             valueOptions: ["format", "out"]
         ),
+        CommandSpec(path: ["settings", "show"], summary: CommandSettings.help, valueOptions: ["section"]),
         CommandSpec(
             path: ["stats"],
             summary: "Total saved meeting time by local creation date, optionally grouped by day, week or month.",
@@ -135,6 +138,11 @@ public enum CommandCatalog {
             path: ["meeting", "rename"],
             summary: "Set a saved meeting's title without a provider.",
             positionals: ["meeting"], valueOptions: ["title"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["meeting", "delete"],
+            summary: "Move one saved meeting to Recently Deleted for five days. Requires --yes.",
+            positionals: ["meeting"], booleanOptions: ["yes"], requiresApp: true
         ),
         CommandSpec(
             path: ["link", "add"],
@@ -283,11 +291,22 @@ public enum CommandCatalog {
             timeout: 3600
         ),
         CommandSpec(
+            path: ["import"],
+            summary: "Copy a local audio or movie file and queue transcription if available.",
+            positionals: ["file"], valueOptions: ["title", "language", "speakers"],
+            booleanOptions: ["wait"], requiresApp: true, timeout: 900
+        ),
+        CommandSpec(
             path: ["transcribe"],
             summary: "Queue local transcription for one meeting.",
             positionals: ["meeting"],
-            valueOptions: ["language", "speakers"],
+            valueOptions: ["language", "speakers"], booleanOptions: ["wait"],
             requiresApp: true
+        ),
+        CommandSpec(
+            path: ["transcribe", "cancel"],
+            summary: "Request cancellation of this meeting's queued or running transcription.",
+            positionals: ["meeting"], requiresApp: true
         ),
         CommandSpec(
             path: ["summarize"],
@@ -331,7 +350,7 @@ public enum CommandCatalog {
         CommandSpec(
             path: ["record", "stop"],
             summary: "Stop and save the current recording, then queue transcription.",
-            booleanOptions: ["no-transcribe"],
+            booleanOptions: ["no-transcribe", "wait"],
             requiresApp: true,
             // Saving mixes both sources and runs the silence detector over the whole capture.
             timeout: 900
@@ -389,13 +408,18 @@ public enum CommandCatalog {
         }
         lines += [
             "",
-            "Every command accepts --json. Commands that change data or record need the app running.",
+            "Use --json for structured replies (mcp uses stdio JSON-RPC). Commands that change data or record need the app running.",
             "Dates accept YYYY-MM-DD or YYYY-MM.",
         ]
         return lines.joined(separator: "\n")
     }
 
     // MARK: - Parsing
+
+    private static func localPath(_ raw: String) throws -> String {
+        guard !raw.isEmpty, !raw.utf8.contains(0) else { throw CLIError.usage("Give a local file path.") }
+        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
 
     private enum Argument {
         case positional(String)
@@ -492,6 +516,16 @@ public enum CommandCatalog {
             throw CLIError.usage("'\(spec.name)' takes at most \(spec.positionals.count) argument(s).\n\n\(spec.usage)")
         }
 
+        if spec.path == ["mcp"] && wantsJSON { throw CLIError.usage("mcp uses JSON-RPC and does not accept --json.") }
+        // The app's current directory is unrelated to the caller's.
+        if spec.path == ["import"] { positionals[0] = try localPath(positionals[0]) }
+        if spec.path == ["export"], let out = values["out"] { values["out"] = try localPath(out) }
+
+        let waitForTranscription = (spec.path == ["transcribe"] || spec.path == ["record", "stop"] || spec.path == ["import"])
+            && flags.remove("wait") != nil
+        if waitForTranscription && flags.contains("no-transcribe") {
+            throw CLIError.usage("Choose either --no-transcribe or --wait.")
+        }
         let projection = try values.removeValue(forKey: "fields").map {
             guard wantsJSON else { throw CLIError.usage("--fields requires --json.") }
             return try FieldProjection($0, command: spec.path)
@@ -508,6 +542,7 @@ public enum CommandCatalog {
             wantsJSON: wantsJSON,
             timeout: timeout
         )
+        invocation.waitForTranscription = waitForTranscription
         invocation.projection = projection
         return invocation
     }

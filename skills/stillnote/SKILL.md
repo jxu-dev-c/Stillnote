@@ -260,6 +260,25 @@ is ready.
 Poll `stillnote list --status transcribing --json` or `stillnote show <id> --json` for progress
 rather than waiting on the command.
 
+## Import, transcription and recovery
+
+```bash
+stillnote settings show --section transcription --json
+stillnote import "./Project call.m4a" --title "Project review" --json
+stillnote transcribe aa11 --wait --timeout 1800 --json
+stillnote transcribe cancel aa11 --json
+stillnote show aa11 --json
+```
+
+Each example is independent. Import copies a local file into the library and queues local
+transcription if available. Keep the returned ID. Never reimport just because speech was skipped.
+The client can wait on import, transcribe or record stop. A timeout leaves the job running.
+Cancellation is a request. Check the meeting's stage and prior content before starting over.
+
+Confirm a saved meeting's ID and the user's intent before `stillnote meeting delete aa11 --yes --json`.
+The app can restore it from **Recently Deleted** within five days. Only use the read-only MCP
+adapter with a client the user trusts to receive private content. See the [reference](references/commands.md#mcp).
+
 ## Recording
 
 ```bash

@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     dependencies: [
         .package(path: "Vendor/MossTranscribeDiarize"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.31.6"),
         // Same revision Vendor/MossTranscribeDiarize already pins; referenced directly here
         // so the worker can link MLXAudioVAD (Silero VAD) for silence detection.
@@ -37,7 +38,7 @@ let package = Package(
         // Ships inside the app bundle as `stillnote`, beside StillnoteSpeechWorker.
         .executableTarget(
             name: "StillnoteCLI",
-            dependencies: ["StillnoteCore"],
+            dependencies: ["StillnoteCore", .product(name: "MCP", package: "swift-sdk")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

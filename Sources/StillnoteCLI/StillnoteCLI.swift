@@ -22,6 +22,14 @@ struct StillnoteCLI {
 
         do {
             let invocation = try CommandCatalog.parse(argv, standardInput: readStandardInput())
+            if invocation.spec.path == ["mcp"] {
+                do { try await MeetingMCP.serve(timeout: invocation.timeout) }
+                catch {
+                    FileHandle.standardError.write(Data("Stillnote MCP transport closed with an error.\n".utf8))
+                    exit(1)
+                }
+                return
+            }
             var response = await run(invocation).advising(invocation.request)
             if let projection = invocation.projection { response = try projection.apply(to: response) }
             emit(response, json: invocation.wantsJSON)
@@ -35,10 +43,15 @@ struct StillnoteCLI {
     static func run(_ invocation: CLIInvocation) async -> CLIResponse {
         if invocation.spec.path == ["help"] { return CommandRunner.help(invocation.request) }
         let paths = Paths.resolve()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(invocation.timeout))
         do {
-            return try CommandClient.send(
+            let response = try CommandClient.send(
                 invocation.request, to: paths.commandSocketURL.path, timeout: invocation.timeout
             )
+            guard invocation.waitForTranscription else { return response }
+            return await TranscriptionWait.finish(response, until: deadline) { request, remaining in
+                try CommandClient.send(request, to: paths.commandSocketURL.path, timeout: remaining)
+            }
         } catch let error as CLIError where error.code == .unavailable {
             return await offline(invocation, paths: paths, reason: error.message)
         } catch {

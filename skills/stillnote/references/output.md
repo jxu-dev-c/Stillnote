@@ -292,6 +292,33 @@ that the speech model is not installed. If system audio was enabled and no audib
 playback was captured, the stop reply includes a nonfatal `warning` string. The microphone
 recording is still saved.
 
+## Import, waits and recovery
+
+- An import receipt includes `id`, `title` and `transcribing`. After record stop use `meeting_id`.
+  When `transcribing` is false, the recording is saved but transcription was skipped. Keep that ID.
+- A completed transcription wait returns the final `show` result. A skipped job returns its
+  original save receipt. A cancelled, timed-out or failed wait exits 1. A deleted meeting exits 4.
+- Cancellation returns `id` and `accepted`. False means there was no cancellable job. Once stopped
+  the stage is `Transcription stopped`. Previous content determines ready, transcribed or complete.
+- Confirmed meeting deletion returns `id`, `location` ("Recently Deleted") and `retention_days` (5).
+
+## `settings show`
+
+The result is keyed by section. With `--section`, only the named object is included.
+
+| Section | Saved fields |
+| --- | --- |
+| `transcription` | `model`, `mode`, `language`, optional `speaker_count`, `hot_words` |
+| `summary` | `provider`, `model`, `reasoning_effort`, `concurrency` |
+| `cleanup` | `trim_recording`, `suppress_non_speech`, `sensitivity` |
+| `cli`, `meeting_reminders` | `enabled` |
+| `recording` | `include_system_audio`, `split_threshold_minutes` |
+| `speaker_recognition` | `auto_tag_after_transcription` |
+| `tagging` | `auto_tag_after_summary`, `model` |
+
+These are saved preferences. No provider is launched or probed. With the command interface
+off, even offline reads and status return `unavailable`. Help and version remain local.
+
 ## `status`
 
 ```json

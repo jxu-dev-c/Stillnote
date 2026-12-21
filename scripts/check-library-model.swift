@@ -118,6 +118,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.selectedMeeting?.segments.first?.text == "Corrected through CLI")
         await model.edit("b") { $0.notes = "Live edit" }
         require(model.selectedMeeting?.notes == "Live edit")
+        try await checkCommandJobs(model)
         await model.loadDetail(nil)
         require(model.selectedMeeting == nil)
         await model.loadDetail("a")
@@ -147,6 +148,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         await model.restoreDeleted("deleted")
         require(model.libraryItem("deleted")?.duration == 1)
         require(FileManager.default.fileExists(atPath: paths.audioURL("deleted").path))
+        try await checkImportAndRecovery(model)
         try writeSession("discarded", paths: paths)
         await model.recorder.recover()
         // A confirmation left open for an earlier recording must not discard this one.

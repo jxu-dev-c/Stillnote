@@ -58,7 +58,7 @@ it sees. Turning reminders off stops the observation entirely.
 While Stillnote is open it accepts commands on a Unix domain socket at
 `cli.sock` inside the data folder. That is a filesystem object, not a network port: its directory
 is `0700` and the socket itself `0600`, so only this macOS user can connect, and nothing is
-listening once the app quits. Nothing sent over it leaves the machine.
+listening once the app quits. The socket itself stays on this Mac.
 
 Anything running as this user — including an AI agent you point at the command — can therefore
 read every meeting, correct transcripts and summaries, and start, stop, or discard a recording,
@@ -74,6 +74,20 @@ to a provider CLI without consent on that command.
 On a saved meeting, `link add` with an omitted or blank title makes the same best-effort HTTP(S)
 request as the app editor. The site can see the requested URL and your network address. Supply
 a title to avoid that lookup. Saving a link or a manual title does not contact a summary provider.
+
+Import reads a local file accessible to the app under the same macOS account and copies it
+into the library. Movies are kept as audio sources. Importing does not ask a remote provider
+to summarize. The saved ID remains available even when local speech is unavailable.
+`settings show` returns selected persisted options, including hot words, without prompts, keys
+or environment variables. Treat personalized vocabulary as private.
+
+The optional `stillnote mcp` bridge uses the same opt-out and passes private results to the
+client that launched it. That client can store or forward them to an external service. Choose
+trusted clients and review their tool permissions. Discovery uses no meeting data. Each call
+checks access again, even on an established connection. The tools have no interface for
+commands, exports, file paths, settings, recording, edits, or provider calls. Speaker listings
+omit contact fields. Meeting content can itself contain sensitive details. The bridge writes
+only protocol messages to stdout and does not log meeting data.
 
 A file named `cli.sock` may remain in the data folder after Stillnote quits. It carries no
 content; the next launch reclaims it once a connection proves nothing is listening.

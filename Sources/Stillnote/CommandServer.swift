@@ -11,28 +11,23 @@ import StillnoteCore
 @MainActor
 final class CommandServer {
     private weak var model: AppModel?
-    private var listener: CommandListener?
-    private var loop: Task<Void, Never>?
+    private var service: CommandService?
+    // MainActor is reentrant. Hold one mutation permit across awaits so a second command
+    // cannot act on data the first is still changing. Reads never occupy this permit.
+    private let mutations = AgentJobLimiter(limit: 1)
 
-    var socketPath: String? { listener?.path }
+    var socketPath: String? { service?.path }
 
     /// Called once the app has a store and a recorder; commands that arrive before then are
     /// refused rather than reaching a half-built workspace.
     func start(model: AppModel) {
-        guard listener == nil, model.settings.cli.enabled else { return }
+        guard service == nil, model.settings.cli.enabled else { return }
         let path = model.paths.commandSocketURL.path
         do {
-            let listener = try CommandListener(path: path)
-            self.listener = listener
             self.model = model
-            loop = Task.detached(priority: .utility) { [weak self] in
-                while !Task.isCancelled, let connection = listener.accept() {
-                    guard let self else {
-                        connection.close()
-                        return
-                    }
-                    await self.serve(connection)
-                }
+            service = try CommandService(path: path) { [weak self] request in
+                guard let self else { return CLIError.unavailable("Stillnote is shutting down.").response }
+                return await self.handle(request)
             }
         } catch {
             // A missing command socket must never stop the app from opening. The most likely
@@ -42,38 +37,29 @@ final class CommandServer {
     }
 
     func stop() {
-        loop?.cancel()
-        loop = nil
-        listener?.close()
-        listener = nil
-    }
-
-    /// Reads one request and writes one response. Reads and writes block, so they stay off the
-    /// main actor; only `handle` hops onto it.
-    private nonisolated func serve(_ connection: CommandConnection) async {
-        defer { connection.close() }
-        let response: CLIResponse
-        do {
-            guard let line = try connection.readLine() else { return }
-            let request = try JSONDecoder().decode(CLIRequest.self, from: Data(line.utf8))
-            response = await handle(request)
-        } catch let error as DecodingError {
-            _ = error
-            response = CLIResponse(code: .usage, message: "That request could not be read.")
-        } catch {
-            response = CLIResponse.failure(error)
-        }
-        try? connection.write(response: response)
+        service?.stop()
+        service = nil
+        model = nil
     }
 
     // MARK: - Dispatch
 
     func handle(_ request: CLIRequest) async -> CLIResponse {
-        await dispatch(request).advising(request)
+        let response: CLIResponse
+        let isRead = request.command == ["status"] || request.command == ["record", "status"]
+            || request.command == ["devices"] || CommandCatalog.spec(for: request.command)?.requiresApp == false
+        if isRead {
+            response = await dispatch(request)
+        } else {
+            response = await mutations.run { await self.dispatch(request) }
+        }
+        return response.advising(request)
     }
 
     private func dispatch(_ request: CLIRequest) async -> CLIResponse {
-        guard let model else { return CLIResponse(code: .unavailable, message: "Stillnote is shutting down.") }
+        guard let model, !Task.isCancelled else {
+            return CLIResponse(code: .unavailable, message: "Stillnote is shutting down.")
+        }
         guard model.settings.cli.enabled else {
             return CLIResponse(
                 code: .unavailable,
@@ -87,9 +73,13 @@ final class CommandServer {
             )
         }
         do {
-            if let response = try await CommandRunner.read(request, store: model.store) { return response }
+            if request.command == ["status"] || request.command == ["record", "status"] || request.command == ["devices"] {
+                return try await run(request, model: model)
+            }
+            if CommandCatalog.spec(for: request.command)?.requiresApp == false,
+               let response = try await CommandRunner.read(request, store: model.store) { return response }
             guard model.splittingMeetings.isEmpty else {
-                throw ValidationError("Wait for recording splitting to finish before changing the library.")
+                throw CLIError.busy("Wait for recording splitting to finish before changing the library.")
             }
             return try await run(request, model: model)
         } catch {
@@ -112,6 +102,19 @@ final class CommandServer {
             ))
         case ["devices"]:
             return try .success(render(model.capabilities), DevicesPayload(model.capabilities))
+        case ["meeting", "delete"]:
+            guard request.has("yes"), request.positionals.count == 1 else {
+                throw CLIError.usage("Confirm one saved meeting with --yes to move it to Recently Deleted.")
+            }
+            let meeting = try await resolve(request, model: model)
+            if let blocker = model.deletionBlocker(meeting.id) { throw CLIError.busy(blocker) }
+            guard await model.delete(meeting.id) else {
+                throw CLIError.failed(model.alertMessage ?? "Moving the meeting to Recently Deleted failed.")
+            }
+            struct Recovery: Encodable { let id: String; let location: String; let retention_days: Int }
+            let days = Int(DeletedMeeting.retention / 86400)
+            return try .success("Moved \(meeting.id) to Recently Deleted. Restore it there within \(days) days.",
+                                Recovery(id: meeting.id, location: "Recently Deleted", retention_days: days))
         case ["meeting", "rename"], ["link", "add"], ["link", "remove"]:
             return try await editMeeting(request, model: model)
         case ["transcript", "replace"]:
@@ -144,6 +147,16 @@ final class CommandServer {
             return try await setSummary(request, model: model)
         case ["notes", "set"]:
             return try await setNotes(request, model: model)
+        case ["import"]:
+            return try await importFile(request, model: model)
+        case ["transcribe", "cancel"]:
+            let meeting = try await resolve(request, model: model)
+            let accepted = await model.cancelTranscription(meeting.id)
+            struct Cancellation: Encodable { let id: String; let accepted: Bool }
+            let message = accepted
+                ? "Cancellation requested. Check 'stillnote show \(meeting.id)' for completion."
+                : "No active transcription for \(meeting.id)."
+            return try .success(message, Cancellation(id: meeting.id, accepted: accepted))
         case ["transcribe"]:
             return try await transcribe(request, model: model)
         case ["summarize"]:
@@ -580,6 +593,28 @@ final class CommandServer {
 
     // MARK: - Jobs
 
+    private func importFile(_ request: CLIRequest, model: AppModel) async throws -> CLIResponse {
+        guard let path = request.positionals.first, path.hasPrefix("/"), !path.utf8.contains(0) else {
+            throw CLIError.usage("Provide the absolute path to a local recording.")
+        }
+        let defaults = model.settings.transcription
+        do {
+            let saved = try await model.importRecording(
+                from: URL(fileURLWithPath: path), title: request.value("title") ?? "",
+                language: request.value("language") ?? defaults.language,
+                speakerCount: try request.integer("speakers") ?? defaults.speakerCount
+            )
+            struct Receipt: Encodable { let id: String; let title: String; let transcribing: Bool }
+            let meeting = saved.meeting
+            let note = saved.transcribing ? "Transcription is queued."
+                : "Transcription was skipped. Check the local speech model, then transcribe this saved ID."
+            return try .success("Imported '\(meeting.title)' as \(meeting.id). \(note)",
+                                Receipt(id: meeting.id, title: meeting.title, transcribing: saved.transcribing))
+        } catch let error as ValidationError {
+            throw CLIError.usage(error.message)
+        }
+    }
+
     private func transcribe(_ request: CLIRequest, model: AppModel) async throws -> CLIResponse {
         let meeting = try await resolve(request, model: model)
         try requireIdle(meeting)
@@ -589,8 +624,7 @@ final class CommandServer {
         // including setting it back to automatic. Spell that out rather than leaning on inference.
         let speakers = try Validation.speakerCount(try request.integer("speakers"))
         let speakerOverride: Int?? = request.value("speakers") == nil ? nil : .some(speakers)
-        await model.transcribe(meeting.id, language: language, speakerCount: speakerOverride)
-        guard let queued = try? await model.store.get(meeting.id), queued.status == .transcribing else {
+        guard let queued = await model.transcribe(meeting.id, language: language, speakerCount: speakerOverride) else {
             throw CLIError.failed(model.alertMessage ?? "Transcription could not be queued.")
         }
         return try meetingResponse(
@@ -877,14 +911,16 @@ final class CommandServer {
     }
 
     private func recordStop(_ request: CLIRequest, model: AppModel) async throws -> CLIResponse {
+        guard !request.has("no-transcribe") || !request.has("wait") else {
+            throw CLIError.usage("Choose either --no-transcribe or --wait.")
+        }
         guard model.recorder.session != nil else { throw CLIError.notFound("Nothing is recording.") }
         guard let meeting = await model.finishRecording() else {
             throw CLIError.failed(model.alertMessage ?? "The recording could not be saved.")
         }
         var transcribing = false
         if !request.has("no-transcribe"), model.speech.ready {
-            await model.transcribe(meeting.id)
-            transcribing = model.libraryItem(meeting.id)?.status == .transcribing
+            transcribing = await model.transcribe(meeting.id) != nil
         }
         var message = "Saved '\(meeting.title)' as \(meeting.id) (\(Formatting.duration(meeting.duration)))."
         if transcribing {

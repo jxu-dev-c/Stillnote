@@ -3,7 +3,7 @@
 Generated behaviour lives in `Sources/StillnoteCore/CLI/CommandCatalog.swift`; run
 `stillnote help --json` for the machine-readable version of this table.
 
-Every command accepts `--json` (structured output) and `--timeout <seconds>` (how long to wait
+Except for the MCP stdio adapter, commands accept `--json` (structured output) and `--timeout <seconds>` (how long to wait
 for the app). Pass each option once. `--help` on a command prints its usage. Duplicate options
 and unknown help topics exit 2.
 
@@ -14,6 +14,8 @@ These read the library directly when the command interface is enabled. Help and 
 | Command | Options |
 | --- | --- |
 | `stillnote status` | — |
+| `stillnote settings show` | `--section` |
+| `stillnote mcp` | Stdio JSON-RPC for trusted MCP clients, no `--json` |
 | `stillnote list` | `--all`, `--limit`, `--cursor`, `--fields`, `--updated-since`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
 | `stillnote show <meeting>` | `--segments`, `--speaker`, `--from`, `--to`, `--max-chars`, `--offset`, `--fields` |
 | `stillnote search <query>` | `--all`, `--cursor`, `--updated-since`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
@@ -50,18 +52,21 @@ the signed app bundle, not to whatever launched the CLI.
 | `stillnote tag apply <meeting>` | `--tag <tag>` (required) |
 | `stillnote tag remove <meeting>` | `--tag <tag>` (required) |
 | `stillnote tag auto [<meeting>]` | a meeting *or* `--all`; `--allow-remote` (required), `--dry-run` |
+| `stillnote import <file>` | `--title`, `--language`, `--speakers`, `--wait` |
+| `stillnote meeting delete <meeting>` | `--yes` required after confirmation |
 | `stillnote meeting rename <meeting>` | `--title <text>` (required) |
 | `stillnote link add <meeting> <url>` | `--title <text>` (blank requests the page title) |
 | `stillnote link remove <meeting> <url>` | — |
 | `stillnote summary set <meeting>` | `--overview <text>` *or* `--json-stdin` |
 | `stillnote notes set <meeting>` | `--text <notes>` *or* `--stdin` |
-| `stillnote transcribe <meeting>` | `--language`, `--speakers` |
+| `stillnote transcribe <meeting>` | `--language`, `--speakers`, `--wait` |
+| `stillnote transcribe cancel <meeting>` | — |
 | `stillnote summarize <meeting>` | `--allow-remote` (required) |
 | `stillnote name <meeting>` | `--allow-remote` (required) |
 | `stillnote process [<meeting>]` | a meeting *or* `--all`; `--allow-remote` (required unless `--dry-run`), `--dry-run`, `--no-split`, `--keep-title`; with `--all`: `--status`, `--since`, `--until`, `--limit` |
 | `stillnote record status` | — |
 | `stillnote record start` | `--title`, `--mic`, `--screen`, `--language`, `--speakers`, `--no-system-audio`, `--screen-video` |
-| `stillnote record stop` | `--no-transcribe` |
+| `stillnote record stop` | `--no-transcribe` or `--wait` |
 | `stillnote record pause` / `resume` / `discard` | — |
 | `stillnote devices` | — |
 
@@ -128,6 +133,32 @@ both sides are literal: `$1` stays `$1` and `(a)` matches those three characters
 
 **`--`** — everything after it is a positional, for text that starts with `--`.
 
+## Transcription jobs and recovery
+
+- `import` resolves a local path in the caller's current directory. Quote paths with spaces.
+  Supply an audio file or a movie with a decodable audio track, up to 2 GB. The source stays
+  untouched. A blank title uses the filename. Language and speaker count inherit the app defaults.
+  Import and record stop never start remote summaries on their own.
+- `transcribe`, `record stop` and `import` return after queueing by default. With `--wait`, the client
+  polls the saved ID using separate reads. `--timeout` covers the initial request and wait together.
+  The default is 60 seconds for transcribe and 900 for import or stop. Allow longer for long media.
+  Timeout only stops waiting. Check the saved ID before considering any repeat operation.
+  Older apps can support these waits when their initial reply and show result have the expected fields.
+  Missing confirmation of a saved ID is an error. Use matching app and CLI versions.
+- `transcribe cancel` requests cancellation of just that queued or running job. A meeting named
+  cancel can be transcribed using its ID or `stillnote transcribe -- cancel`. Check the stopped
+  stage before requesting a new transcription. Speaker learning retains its own blocking wait.
+- `meeting delete` moves one saved meeting to **Recently Deleted**. Confirm the target first.
+  Restore in the app within five days. This command cannot purge media, delete profiles or discard a live capture.
+
+## MCP
+
+A trusted client launches `stillnote mcp` with stdin and stdout reserved for protocol messages.
+Tools are `list_meetings`, `search_meetings`, `get_meeting`, `get_segments`, `list_speakers` and
+`list_actions`. Use discovery for input types. Page limits run from 1 to 100. Transcript reads
+default to 12,000 characters, with a maximum budget of 100,000. Only enable clients allowed to
+receive meeting content. No writes, exports, recording, settings or provider calls are available.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -146,7 +177,7 @@ both sides are literal: `$1` stays `$1` and `(a)` matches those three characters
   Check `has_more` and `total`. If the 8 MiB socket reply limit is exceeded, narrow the range.
   Search text previews eight hits per returned meeting. JSON includes every matching passage.
 - `search` snippets show 80 characters around a match; change it with `--context`.
-- Commands wait 60 seconds for the app, except `record stop`, which waits 900: saving mixes both
+- Commands wait 60 seconds for the app, except `import` and `record stop`, which wait 900. Saving mixes both
   audio sources and runs the silence detector over the whole capture; `name`, which waits 660 for
   the agent; and `process`, `speaker learn`/`autotag`, and `tag auto`, which wait 3600.
 - One recording at a time. Save it or discard it before starting another.
