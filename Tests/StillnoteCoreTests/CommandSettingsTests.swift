@@ -3,6 +3,20 @@ import Testing
 @testable import StillnoteCore
 
 @Suite struct CommandSettingsTests {
+    @Test func installedCLIResolvesTheAppManifestThroughASymlink() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let contents = root.appendingPathComponent("Stillnote.app/Contents")
+        let helper = contents.appendingPathComponent("Helpers/stillnote")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: helper)
+        let link = root.appendingPathComponent("stillnote")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
+        #expect(SpeechCatalog.helperManifest(for: link)?.path ==
+            contents.resolvingSymlinksInPath().appendingPathComponent("Resources/speech_models.json").path)
+        #expect(SpeechCatalog.helperManifest(for: root.appendingPathComponent("debug/StillnoteCLI")) == nil)
+    }
+
     typealias Key = CommandSettings.Writable
 
     @Test func strictValuesAndNoOtherWritablePreferences() throws {

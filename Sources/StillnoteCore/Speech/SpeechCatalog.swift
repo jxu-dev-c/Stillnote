@@ -68,6 +68,11 @@ public enum SpeechCatalog {
         if let resources = Bundle.main.resourceURL {
             candidates.append(resources.appendingPathComponent(manifestName))
         }
+        // The packaged CLI lives in Contents/Helpers. Its Bundle.main is the helper
+        // directory, and an installed app has no SwiftPM build tree to fall back to.
+        if let executable = Bundle.main.executableURL, let manifest = helperManifest(for: executable) {
+            candidates.append(manifest)
+        }
         candidates.append(
             URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
                 .appendingPathComponent(manifestName)
@@ -84,6 +89,13 @@ public enum SpeechCatalog {
     }()
 
     static let manifestName = "speech_models.json"
+
+    static func helperManifest(for executable: URL) -> URL? {
+        let directory = executable.resolvingSymlinksInPath().deletingLastPathComponent()
+        guard directory.lastPathComponent == "Helpers" else { return nil }
+        return directory.deletingLastPathComponent()
+            .appendingPathComponent("Resources").appendingPathComponent(manifestName)
+    }
 
     private static func decode(_ url: URL) -> [String: SpeechModelSpec]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
