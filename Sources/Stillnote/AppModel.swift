@@ -344,9 +344,9 @@ final class AppModel {
     /// Validate against the current document on the store actor. A rejected edit neither
     /// advances updated_at nor sends a success response to the client.
     @discardableResult
-    func editChecked(_ id: String, _ mutate: @escaping (inout Meeting) throws -> Void) async throws -> Meeting {
+    func editChecked(_ id: String, skipUnchanged: Bool = false, _ mutate: @escaping (inout Meeting) throws -> Void) async throws -> Meeting {
         guard !splittingMeetings.contains(id) else { throw CLIError.busy("Wait for recording splitting to finish.") }
-        let updated = try await store.update(id, mutate)
+        let updated = try await store.update(id, skipUnchanged: skipUnchanged, mutate)
         await apply(updated)
         return updated
     }

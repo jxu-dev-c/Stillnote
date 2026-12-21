@@ -63,10 +63,7 @@ public enum RecordingSplit {
         let input = try AVAudioFile(forReading: source)
         let format = input.processingFormat
         let rate = format.sampleRate
-        guard rate.isFinite, rate > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)) else {
-            throw ValidationError("This recording cannot be decoded for splitting.")
-        }
+        guard rate.isFinite, rate > 0 else { throw ValidationError("This recording cannot be decoded for splitting.") }
         let expected = parts.reduce(0) { $0 + $1.duration }
         guard abs(Double(input.length) / rate - expected) < 0.1 else {
             throw ValidationError("The audio duration has changed. The original recording was kept.")
@@ -78,21 +75,7 @@ public enum RecordingSplit {
                 : min(input.length, Int64((Double(index + 1) * partSeconds * rate).rounded()))
             guard end > start else { throw ValidationError("An audio segment would be empty.") }
             let url = directory.appendingPathComponent(part.id + ".wav")
-            let output = try AVAudioFile(forWriting: url, settings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate,
-                AVNumberOfChannelsKey: format.channelCount, AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false
-            ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-            input.framePosition = start
-            var remaining = end - start
-            while remaining > 0 {
-                try Task.checkCancellation()
-                try input.read(into: buffer, frameCount: AVAudioFrameCount(min(remaining, Int64(buffer.frameCapacity))))
-                guard buffer.frameLength > 0 else { throw ValidationError("The audio ended before the split was complete.") }
-                try output.write(from: buffer)
-                remaining -= Int64(buffer.frameLength)
-            }
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try writeFrames(input, range: start..<end, to: url)
             progress(index + 1)
         }
         // Reopen finalized files before allowing the database replacement.
@@ -102,6 +85,30 @@ public enum RecordingSplit {
                 throw ValidationError("A split file failed verification. The original recording was kept.")
             }
         }
+    }
+
+    /// Reused for individual excerpts. Memory is bounded independently of the duration.
+    static func writeFrames(_ input: AVAudioFile, range: Range<AVAudioFramePosition>, to url: URL) throws {
+        let format = input.processingFormat
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32_768) else {
+            throw ValidationError("Could not allocate the audio buffer.")
+        }
+        let output = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount, AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false
+        ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        defer { output.close() }
+        input.framePosition = range.lowerBound
+        var remaining = range.count
+        while remaining > 0 {
+            try Task.checkCancellation()
+            try input.read(into: buffer, frameCount: AVAudioFrameCount(min(remaining, Int(buffer.frameCapacity))))
+            guard buffer.frameLength > 0 else { throw ValidationError("The audio ended before the requested range was complete.") }
+            try output.write(from: buffer)
+            remaining -= Int(buffer.frameLength)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 

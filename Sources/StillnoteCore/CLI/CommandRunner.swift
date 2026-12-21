@@ -145,6 +145,7 @@ public enum CommandRunner {
     static func show(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
         var payload = MeetingPayload(meeting, tags: try await store.tags())
+        if request.has("paths") { payload.paths = mediaPaths(meeting, paths: store.paths) }
         try payload.selectSegments(request, in: meeting)
         return try .success(render(payload), payload)
     }
@@ -164,6 +165,9 @@ public enum CommandRunner {
                 "Silence trimmed: \(Formatting.duration(cleanup.head)) head, "
                     + "\(Formatting.duration(cleanup.tail)) tail"
             )
+        }
+        if let files = payload.paths {
+            lines += files.map { "\($0.kind): \($0.path)" + ($0.exists ? "" : " (missing)") }
         }
         if let summary = payload.summary?.value {
             if payload.summary?.stale == true { lines.append(staleWarning) }
@@ -238,6 +242,10 @@ public enum CommandRunner {
 
     static func export(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
+        if request.has("audio") { return try exportAudio(request, meeting: meeting, paths: store.paths) }
+        guard request.value("from") == nil, request.value("to") == nil else {
+            throw CLIError.usage("Export time bounds require --audio.")
+        }
         let raw = request.value("format") ?? ExportFormat.markdown.rawValue
         guard let format = ExportFormat(rawValue: raw.lowercased()) else {
             let known = ExportFormat.allCases.map(\.rawValue).joined(separator: ", ")

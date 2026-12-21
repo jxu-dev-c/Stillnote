@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import StillnoteCore
 
@@ -48,10 +49,10 @@ private func serve(
 
     @Test func stalledPeersAndSlowHandlersDoNotBlockReadsAndShutdownDrainsClients() async throws {
         let path = socketPath()
-        let entered = DispatchSemaphore(value: 0)
+        let entered = OSAllocatedUnfairLock(initialState: false)
         let service = try CommandService(path: path, maximumConnections: 3) { request in
             if request.command == ["name"] {
-                entered.signal()
+                entered.withLock { $0 = true }
                 try? await Task.sleep(for: .seconds(60))
             }
             return CLIResponse(message: request.command.joined(separator: " "))
@@ -63,8 +64,7 @@ private func serve(
             try? CommandClient.send(CLIRequest(command: ["name"]), to: path, timeout: 5)
         }
         try await waitUntil { service.activeConnections == 2 }
-        let started = await Task.detached { entered.wait(timeout: .now() + 3) == .success }.value
-        try #require(started)
+        try await waitUntil { entered.withLock { $0 } }
         for command in [["status"], ["list"], ["record", "status"]] {
             let reply = try await Task.detached {
                 try CommandClient.send(CLIRequest(command: command), to: path, timeout: 2)

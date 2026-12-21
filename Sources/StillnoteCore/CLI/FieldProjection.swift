@@ -20,6 +20,7 @@ public struct FieldProjection: Sendable {
             include("summary.action_items", ["text", "owner", "due", "completed"])
             include("cleanup", MeetingCleanup.CodingKeys.allCases.map(\.rawValue))
             include("context_links", ["url", "title"])
+            include("paths", ["path", "kind", "exists"])
         }
         fields = try raw.split(separator: ",", omittingEmptySubsequences: false).map {
             let field = $0.trimmingCharacters(in: .whitespaces)

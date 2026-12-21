@@ -98,3 +98,19 @@ extension CommandRunner {
         return try .success(lines.joined(separator: "\n"), payload)
     }
 }
+
+extension Meeting {
+    /// Validate on the current store document. A caller can address one duplicate without
+    /// depending on a mutable checkbox or trusting a bare array index.
+    public mutating func setActionStatus(_ reference: String, completed: Bool) throws {
+        guard !status.isBusy else { throw CLIError.busy("The meeting is processing.") }
+        guard let summary else { throw CLIError.notFound("This meeting has no saved summary.") }
+        guard let suffix = reference.split(separator: "-").last, let index = Int(suffix),
+              summary.actionItems.indices.contains(index),
+              try ActionReferences(meetingID: id, summary: summary).reference(at: index) == reference else {
+            throw CLIError.notFound("The action reference is missing or stale. Read the current action list.")
+        }
+        guard (summary.actionItems[index].completed ?? false) != completed else { return }
+        self.summary?.actionItems[index].completed = completed
+    }
+}

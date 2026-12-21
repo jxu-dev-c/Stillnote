@@ -75,6 +75,11 @@ On a saved meeting, `link add` with an omitted or blank title makes the same bes
 request as the app editor. The site can see the requested URL and your network address. Supply
 a title to avoid that lookup. Saving a link or a manual title does not contact a summary provider.
 
+`show --paths` reveals the full local path and presence of each referenced media file. The path
+may contain your username. WAV export writes a new owner-only file outside the library, using
+a temporary private folder for decoding. The clip is a separate copy. Deleting the meeting
+does not delete exported files.
+
 Import reads a local file accessible to the app under the same macOS account and copies it
 into the library. Movies are kept as audio sources. Importing does not ask a remote provider
 to summarize. The saved ID remains available even when local speech is unavailable.

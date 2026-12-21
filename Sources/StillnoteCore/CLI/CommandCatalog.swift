@@ -97,7 +97,7 @@ public enum CommandCatalog {
             summary: "Show one meeting: its summary, notes, speakers, and optionally its transcript.",
             positionals: ["meeting"],
             valueOptions: ["speaker", "from", "to", "max-chars", "offset", "fields"],
-            booleanOptions: ["segments"]
+            booleanOptions: ["segments", "paths"]
         ),
         CommandSpec(
             path: ["search"],
@@ -108,9 +108,9 @@ public enum CommandCatalog {
         ),
         CommandSpec(
             path: ["export"],
-            summary: "Export one meeting as md, txt, srt, or json.",
+            summary: "Export a document, or a WAV excerpt with --audio --from --to --out.",
             positionals: ["meeting"],
-            valueOptions: ["format", "out"]
+            valueOptions: ["format", "out", "from", "to"], booleanOptions: ["audio"]
         ),
         CommandSpec(path: ["settings", "show"], summary: CommandSettings.help, valueOptions: ["section"]),
         CommandSpec(
@@ -128,6 +128,11 @@ public enum CommandCatalog {
             summary: "List saved action items, including checked items, by meeting creation date.",
             valueOptions: ["meeting", "owner", "since", "until", "limit"],
             booleanOptions: ["all"]
+        ),
+        CommandSpec(
+            path: ["actions", "set-status"],
+            summary: "Set one existing summary checkbox to done or open using an item reference.",
+            positionals: ["meeting", "item-ref", "status"], requiresApp: true
         ),
         CommandSpec(
             path: ["summary", "show"],
@@ -520,6 +525,15 @@ public enum CommandCatalog {
         // The app's current directory is unrelated to the caller's.
         if spec.path == ["import"] { positionals[0] = try localPath(positionals[0]) }
         if spec.path == ["export"], let out = values["out"] { values["out"] = try localPath(out) }
+
+        if spec.path == ["export"], flags.contains("audio") {
+            guard values["format"] == nil, values["out"] != nil, values["from"] != nil, values["to"] != nil else {
+                throw CLIError.usage("Use --audio --from <time> --to <time> --out <file.wav> without --format.")
+            }
+            // Older servers ignore unfamiliar flags. An unsupported format makes them
+            // reject this request before they could write a default Markdown export.
+            values["format"] = "wav"
+        }
 
         let waitForTranscription = (spec.path == ["transcribe"] || spec.path == ["record", "stop"] || spec.path == ["import"])
             && flags.remove("wait") != nil

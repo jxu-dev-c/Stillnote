@@ -96,6 +96,41 @@ import Testing
         }
     }
 
+    @Test func checkboxReferencesAreScopedAndSurviveOnlyCompletionEdits() async throws {
+        let paths = try temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
+        let store = try Store(paths: paths)
+        let original = sample()
+        try await store.insert(original)
+        let actions = try #require(try await read(["actions", "list"], store).payload?.decoded(ActionsPayload.self))
+        let reference = actions.items[0].reference
+        let stillOpen = try await store.update("m", skipUnchanged: true) { try $0.setActionStatus(reference, completed: false) }
+        #expect(stillOpen == original)
+        let done = try await store.update("m", skipUnchanged: true) { try $0.setActionStatus(reference, completed: true) }
+        #expect(done.summary?.actionItems.map(\.completed) == [true, true, false])
+        #expect(done.summary?.contextFingerprint == original.summary?.contextFingerprint)
+        let again = try await store.update("m", skipUnchanged: true) { try $0.setActionStatus(reference, completed: true) }
+        #expect(again == done)
+        let opened = try await store.update("m") { try $0.setActionStatus(actions.items[1].reference, completed: false) }
+        #expect(opened.summary?.actionItems.map(\.completed) == [true, false, false])
+        var other = sample("another")
+        #expect(throws: CLIError.self) { try other.setActionStatus(reference, completed: true) }
+        for change in 0...3 {
+            var replacement = original
+            switch change {
+            case 0: replacement.status = .summarizing
+            case 1: replacement.summary?.actionItems.swapAt(0, 2)
+            case 2: replacement.summary?.generatedAt = "2026-10-01T08:00:00Z"
+            default: replacement.summary = nil
+            }
+            let current = try await store.update("m") { $0 = replacement }
+            await #expect(throws: CLIError.self) {
+                try await store.update("m") { try $0.setActionStatus(reference, completed: true) }
+            }
+            #expect(try await store.get("m") == current)
+        }
+    }
+
     @Test func actionsLimitItemsAfterMeetingAndOwnerFilters() async throws {
         let paths = try temporaryPaths()
         defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }

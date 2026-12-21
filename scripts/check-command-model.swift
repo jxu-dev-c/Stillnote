@@ -85,6 +85,18 @@ extension ModelCheck {
             $0.summary = MeetingSummary(overview: "Existing", keyPoints: [], decisions: [], actionItems: [],
                                         provider: "local", model: "synthetic", generatedAt: Meeting.now())
         }
+        await model.edit("b") { $0.summary?.actionItems = [ActionItem(text: "Review"), ActionItem(text: "Review")] }
+        let list = try await send(["actions", "list", "--meeting", "b"], to: model)
+        guard let item = try list.payload?.decoded(ActionsPayload.self).items.last else { preconditionFailure() }
+        let check = ["actions", "set-status", "b", item.reference, "done"]
+        require(try await send(check, to: model).isSuccess)
+        require(model.selectedMeeting?.summary?.actionItems.map(\.completed) == [nil, true])
+        let updated = try await send(["show", "b"], to: model)
+        require(try updated.payload?.decoded(MeetingPayload.self).summary?.value.actionItems.last?.completed == true)
+        let actions = try await send(["actions", "list", "--meeting", "b"], to: model)
+        require(try actions.payload?.decoded(ActionsPayload.self).items.map(\.completed) == [false, true])
+        await model.edit("b") { $0.summary?.overview = "A replacement" }
+        require(try await send(check, to: model).code == .notFound)
         let before = try await model.store.get("b")
         let running: AppModel.TranscriptionOperation = { progress in
             progress(15, "Synthetic active run")

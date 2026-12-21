@@ -102,6 +102,17 @@ final class CommandServer {
             ))
         case ["devices"]:
             return try .success(render(model.capabilities), DevicesPayload(model.capabilities))
+        case ["actions", "set-status"]:
+            guard request.positionals.count == 3, ["open", "done"].contains(request.positionals[2]) else {
+                throw CLIError.usage("Give a meeting, an item reference and either done or open.")
+            }
+            let meeting = try await resolve(request, model: model)
+            try requireIdle(meeting)
+            let target = request.positionals[2]
+            let saved = try await model.editChecked(meeting.id, skipUnchanged: true) {
+                try $0.setActionStatus(request.positionals[1], completed: target == "done")
+            }
+            return try meetingResponse("Action item is \(target) in '\(saved.title)'.", saved)
         case ["meeting", "delete"]:
             guard request.has("yes"), request.positionals.count == 1 else {
                 throw CLIError.usage("Confirm one saved meeting with --yes to move it to Recently Deleted.")

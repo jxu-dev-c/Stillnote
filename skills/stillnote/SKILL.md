@@ -102,6 +102,9 @@ stillnote link add aa11 https://example.test/agenda --title "Agenda" --json
 stillnote link remove aa11 https://example.test/agenda --json
 ```
 
+Only when the user requests a checkbox change, pair the returned meeting ID and exact
+`item_ref` in `stillnote actions set-status aa11 <item-ref> done --json`. Use `open` to reopen it.
+A rewritten summary can replace those checkboxes. If a reference is stale, reread and verify it.
 Check item coverage and `meetings_without_summary`. Include only open items when asked for
 outstanding work. `meeting rename` saves a manual title locally. `name` asks the configured
 provider to generate one. Use `process --keep-title` to avoid retitling a backlog.
@@ -259,6 +262,16 @@ batch can take hours; summaries and titles run a few at a time alongside it, as 
 is ready.
 Poll `stillnote list --status transcribing --json` or `stillnote show <id> --json` for progress
 rather than waiting on the command.
+
+## Saved media
+
+Only reveal private paths or create a clip when the user asks. For example, to save ten seconds
+of the audio as heard in the app, choose a new destination outside the library.
+
+```bash
+stillnote show aa11 --paths --json
+stillnote export aa11 --audio --from 01:30 --to 01:40 --out ./excerpt.wav --json
+```
 
 ## Import, transcription and recovery
 

@@ -17,9 +17,9 @@ These read the library directly when the command interface is enabled. Help and 
 | `stillnote settings show` | `--section` |
 | `stillnote mcp` | Stdio JSON-RPC for trusted MCP clients, no `--json` |
 | `stillnote list` | `--all`, `--limit`, `--cursor`, `--fields`, `--updated-since`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
-| `stillnote show <meeting>` | `--segments`, `--speaker`, `--from`, `--to`, `--max-chars`, `--offset`, `--fields` |
+| `stillnote show <meeting>` | `--paths`, `--segments`, `--speaker`, `--from`, `--to`, `--max-chars`, `--offset`, `--fields` |
 | `stillnote search <query>` | `--all`, `--cursor`, `--updated-since`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
-| `stillnote export <meeting>` | `--format md\|txt\|srt\|json`, `--out <path>` |
+| `stillnote export <meeting>` | `--format md\|txt\|srt\|json`, `--out <path>` or `--audio --from <time> --to <time> --out <file.wav>` |
 | `stillnote stats` | `--since`, `--until`, `--speaker`, `--by day\|week\|month` |
 | `stillnote speaker talk-time [<meeting>]` | One meeting or a range using `--since`, `--until` |
 | `stillnote actions list` | `--meeting`, `--owner`, `--since`, `--until`, `--limit`, `--all` |
@@ -53,6 +53,7 @@ the signed app bundle, not to whatever launched the CLI.
 | `stillnote tag remove <meeting>` | `--tag <tag>` (required) |
 | `stillnote tag auto [<meeting>]` | a meeting *or* `--all`; `--allow-remote` (required), `--dry-run` |
 | `stillnote import <file>` | `--title`, `--language`, `--speakers`, `--wait` |
+| `stillnote actions set-status <meeting> <item-ref> done\|open` | Get the reference from the current action list. |
 | `stillnote meeting delete <meeting>` | `--yes` required after confirmation |
 | `stillnote meeting rename <meeting>` | `--title <text>` (required) |
 | `stillnote link add <meeting> <url>` | `--title <text>` (blank requests the page title) |
@@ -117,6 +118,11 @@ It excludes notes, metadata, JSON framing and the rendered message. The default 
 Repeat the request with the same filters and budget, passing `next_offset` to `--offset`.
 Increase the budget to the reported minimum if the first remaining segment cannot fit.
 Restart if `updated_at` changes. The offset is a filtered segment index starting at zero.
+
+**Saved media** is opt-in. `--paths` reveals local filenames. WAV export needs both elapsed
+times and a new .wav file outside the library. Use saved playback time even for trimmed audio or
+split parts. Existing destinations, document format flags and out-of-range clips are refused.
+There is no video clipping command.
 
 **Action items** come from existing summaries in meeting date order, newest first.
 `--owner` matches a case-insensitive substring. Omit it to include unowned items.

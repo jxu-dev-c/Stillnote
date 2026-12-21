@@ -400,9 +400,11 @@ public actor Store {
     /// Read-modify-write inside the actor so concurrent job progress and user edits
     /// interleave safely without one clobbering the other's fields.
     @discardableResult
-    public func update(_ id: String, _ mutate: (inout Meeting) throws -> Void) throws -> Meeting {
+    public func update(_ id: String, skipUnchanged: Bool = false, _ mutate: (inout Meeting) throws -> Void) throws -> Meeting {
         var meeting = try get(id)
+        let initial = skipUnchanged ? meeting : nil
         try mutate(&meeting)
+        if let initial, initial == meeting { return initial }
         meeting.updatedAt = Meeting.now()
         try execute("UPDATE meetings SET data=? WHERE id=?", [try encoded(meeting), id])
         return meeting

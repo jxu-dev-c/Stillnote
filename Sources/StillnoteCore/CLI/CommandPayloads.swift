@@ -101,6 +101,7 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
     public var segments: [TranscriptLine]?
     public var truncated: Bool?
     public var nextOffset: Int?
+    public var paths: [MediaPath]?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, duration, status, stage, error, language, speakers, summary, notes, cleanup, segments, tags
@@ -111,7 +112,7 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case segmentCount = "segment_count"
-        case truncated
+        case truncated, paths
         case nextOffset = "next_offset"
         case contextLinks = "context_links"
         case hasVideo = "has_video"

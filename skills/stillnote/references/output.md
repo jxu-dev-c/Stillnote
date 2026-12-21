@@ -83,6 +83,10 @@ removed — that trim cannot be undone.
 
 With `--segments`, `truncated` reports whether a character budget cut the selection short.
 If true, `next_offset` is the index in the speaker- and time-filtered transcript for the next read.
+Only `show --paths` includes `paths`, with `kind` (audio or video), `path` and `exists` for each
+saved media reference. These are sensitive local paths. A missing file has `exists: false`.
+Audio export returns `id`, `format` ("wav"), `path` and the excerpt's `duration` in seconds.
+
 Use `segments[].id` as the `--segment` value for `transcript set`, and `speakers[].id` as the
 `--speaker` value for `speaker rename` and `speaker assign`.
 
@@ -120,7 +124,10 @@ can be wrong.
 Counts refer to items, in summary order within each meeting. `owner` and `due` are optional.
 Filter for `completed == false` to find open items. Preserve the opaque `item_ref` with its
 `meeting_id`. The reference distinguishes duplicates and depends on the ordered summary.
-Meetings without a saved summary contribute no extracted items.
+Meetings without a saved summary contribute no extracted items. `actions set-status` returns
+the updated meeting. Checkbox-only changes keep references valid. A rewritten or regenerated
+summary may replace checkboxes and invalidate earlier references. Read the current list again
+and verify the item before making a new change.
 
 ## `speaker list`, `speaker show`, and anything that changed a profile
 
