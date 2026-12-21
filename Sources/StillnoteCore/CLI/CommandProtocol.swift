@@ -86,6 +86,7 @@ public struct CLIResponse: Codable, Hashable, Sendable {
     /// What a person reads when `--json` was not passed.
     public var message: String
     public var payload: CLIJSON?
+    public var hint: String?
 
     public var isSuccess: Bool { code == .ok }
 
@@ -93,6 +94,43 @@ public struct CLIResponse: Codable, Hashable, Sendable {
         self.code = code
         self.message = message
         self.payload = payload
+    }
+
+    /// Add guidance at dispatch boundaries. This also covers direct responses and older
+    /// servers that return only code and message. Never infer consent or replay a write.
+    public func advising(_ request: CLIRequest) -> CLIResponse {
+        guard !isSuccess, hint == nil else { return self }
+        var result = self
+        switch code {
+        case .requiresApp:
+            result.hint = "Open Stillnote and check its status before making changes."
+        case .notReady:
+            result.hint = "Wait until 'stillnote status --json' reports ready."
+        case .unavailable:
+            result.hint = "Check the library and Settings → Command line in Stillnote."
+        case .busy:
+            result.hint = "Wait for the current job to finish and check 'stillnote status' before continuing."
+        case .notFound, .ambiguous:
+            switch request.command {
+            case ["tag", "show"], ["tag", "apply"], ["tag", "remove"], ["list"]:
+                result.hint = "Choose a full tag ID from 'stillnote tag list'."
+            case ["speaker", "show"], ["speaker", "delete"], ["speaker", "update"]:
+                result.hint = "Choose a full profile ID from 'stillnote speaker list'."
+            case ["speaker", "assign"], ["speaker", "rename"], ["transcript", "set"]:
+                result.hint = "Check the meeting ID and local speaker or segment IDs with 'stillnote show <id> --segments'."
+            case ["link", "remove"]:
+                result.hint = "Check the meeting ID and saved links with 'stillnote show <id>'."
+            case ["actions", "set-status"]:
+                result.hint = "Read the current item references with 'stillnote actions list --meeting <id>'."
+            case ["import"], ["record", "start"], ["devices"]:
+                break
+            default:
+                result.hint = "Choose a full meeting ID from 'stillnote list'."
+            }
+        case .ok, .usage, .failed:
+            break
+        }
+        return result
     }
 
     public static func success<Value: Encodable>(_ message: String, _ payload: Value) throws -> CLIResponse {

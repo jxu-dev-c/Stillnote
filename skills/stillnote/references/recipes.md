@@ -23,10 +23,13 @@ An unsummarized meeting can still contain follow-ups. Never generate a summary i
 ## Monthly hours, September 2026
 
 ```bash
+stillnote stats --since 2026-09 --until 2026-09 --by month --json
 stillnote list --since 2026-09 --until 2026-09 --all --json
 ```
 
-Check `has_more` and deduplicate by meeting ID across pages. Sum saved seconds once per meeting,
+Use uncapped stats and check `unknown_duration` before reporting full hours. A speaker filter
+selects full meetings. Use `stillnote speaker talk-time --since 2026-09 --until 2026-09 --json`
+for attributed speech instead. When checking list rows, check `has_more` and deduplicate by meeting ID across pages. Sum saved seconds once per meeting,
 then divide by 3,600. Count missing or unknown durations separately. Segment counts say nothing
 about time. For example, 450 and 900 seconds, a repeat of the first ID, and one unknown give
 **22.5 known minutes and one meeting of unknown duration**.

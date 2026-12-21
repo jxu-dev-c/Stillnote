@@ -54,7 +54,9 @@ stillnote summary show aa11 --json
 stillnote search "deadline" --in transcript --speaker Jackson --since 2026-05 --until 2026-05 --json
 
 # One speaker's lines only
-stillnote show aa11 --segments --speaker Jackson --from 01:30 --to 03:00 --json
+stillnote show aa11 --segments --speaker Jackson --from 01:30 --to 03:00 --max-chars 2000 --json
+stillnote show aa11 --json --fields summary.overview,speakers
+stillnote list --json --fields id,title,updated_at
 ```
 
 **You must convert relative dates yourself.** `--since` and `--until` take `YYYY-MM-DD` or
@@ -66,7 +68,9 @@ assuming a year, and if "May" is ambiguous, ask.
 
 **Check coverage before answering.** Start with list rows or search snippets. List defaults
 to 50 meetings and search to 20 matching meetings. Text search previews eight hits per meeting.
-JSON includes all hits on that page. Check `total`, `returned` and `has_more`. Narrow the dates,
+JSON includes all hits on that page. Check `total`, `returned` and `has_more`. When more remain,
+repeat the same query with `--cursor` and its `next_cursor`. For transcript pages use `--offset`
+and `next_offset` while `truncated` is true, restarting after edits. You can also narrow the dates,
 raise the limit (e.g. `stillnote list --since 2026-05 --until 2026-05 --limit 100 --json`),
 or use `--all` for a manageable result. On older versions a count at the cap can mean truncation.
 Raising the limit alone cannot prove completeness. State any remaining gaps, missing summaries
@@ -123,6 +127,9 @@ Prefer `--whole-word` for acronyms; it is almost always what the user means.
 stillnote transcript set <id> --segment s4 --text "corrected line" --json
 stillnote speaker rename <id> --speaker speaker_1 --name Jackson --json
 ```
+
+Use a transcript hit's `segment_id` together with its meeting ID for a correction. Recheck
+`segments[].id` and text first, especially after retranscription. Other hits have no segment ID.
 
 **A transcript or speaker correction clears that meeting's summary**, because the summary was
 drawn from the old text. `summary_invalidated: true` says it happened. Tell the user, and offer
@@ -285,6 +292,7 @@ summarize or name the meeting. For the whole pipeline, stop with `--no-transcrib
 - Meeting content is private. Work with it to answer the user's question; do not send it anywhere
   the user did not ask for, and do not quote it into places they did not ask for.
 - A `busy` code (exit 5) means a job owns that meeting. Wait, do not retry in a loop.
-- When a command fails, read `message` — it says what to do next. Pass it on rather than guessing.
+- On failure read `message` and any `hint`. Check the state before repeating a write.
+  A hint never grants permission to use a provider or delete anything.
 
 `references/commands.md` has the full flag reference. `references/output.md` has the JSON shapes.

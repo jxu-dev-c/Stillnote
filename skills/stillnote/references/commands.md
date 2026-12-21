@@ -4,7 +4,8 @@ Generated behaviour lives in `Sources/StillnoteCore/CLI/CommandCatalog.swift`; r
 `stillnote help --json` for the machine-readable version of this table.
 
 Every command accepts `--json` (structured output) and `--timeout <seconds>` (how long to wait
-for the app). `--help` on any command prints its usage instead of running it.
+for the app). Pass each option once. `--help` on a command prints its usage. Duplicate options
+and unknown help topics exit 2.
 
 ## Works while Stillnote is closed
 
@@ -13,10 +14,12 @@ These read the library directly when the command interface is enabled. Help and 
 | Command | Options |
 | --- | --- |
 | `stillnote status` | — |
-| `stillnote list` | `--all`, `--limit`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
-| `stillnote show <meeting>` | `--segments`, `--speaker`, `--from`, `--to` |
-| `stillnote search <query>` | `--all`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
+| `stillnote list` | `--all`, `--limit`, `--cursor`, `--fields`, `--updated-since`, `--since`, `--until`, `--status`, `--speaker`, `--tag` |
+| `stillnote show <meeting>` | `--segments`, `--speaker`, `--from`, `--to`, `--max-chars`, `--offset`, `--fields` |
+| `stillnote search <query>` | `--all`, `--cursor`, `--updated-since`, `--in`, `--speaker`, `--since`, `--until`, `--limit`, `--context` |
 | `stillnote export <meeting>` | `--format md\|txt\|srt\|json`, `--out <path>` |
+| `stillnote stats` | `--since`, `--until`, `--speaker`, `--by day\|week\|month` |
+| `stillnote speaker talk-time [<meeting>]` | One meeting or a range using `--since`, `--until` |
 | `stillnote actions list` | `--meeting`, `--owner`, `--since`, `--until`, `--limit`, `--all` |
 | `stillnote summary show <meeting>` | — |
 | `stillnote notes show <meeting>` | — |
@@ -84,10 +87,31 @@ the start of its unit and `--until` the end, so `--since 2026-05 --until 2026-05
 **`search --speaker`** — searches only transcript segments attributed to the matching speaker.
 Title, summary, and notes matches are omitted because they have no speaker attribution.
 
+**Meeting pages** are newest first, with descending ID breaking ties. Repeat the same query and
+filters with `--cursor` set to the preceding `next_cursor` until `has_more` is false. The cursor
+cannot be combined with `--all`. This is a live view. Changes between requests may affect totals
+and matches. Newer meetings can appear before the cursor. Restart a scan for a fresh view.
+
+**`--updated-since`** includes the specified ISO-8601 instant (e.g. `2026-09-08T13:00:00-03:00`).
+It intersects creation dates. Malformed stored update dates are excluded by this filter.
+Deduplicate by ID and update time at inclusive boundaries. Progress updates count. This reads
+current live meetings and cannot report deletions or provide a durable change feed.
+
+**`--fields`** requires `--json` on list or show. Use a comma-separated list of [result](output.md)
+paths, relative to a list row or the detail object. For example, `id,title` or
+`summary.overview,speakers.name`. The client projects after receiving a successful response.
+This reduces printed tokens only. Use time and character limits to reduce the socket response.
+
 **Transcript windows** use saved playback seconds, `MM:SS` or `HH:MM:SS`, with optional fractional
 seconds. With `--segments`, either end can be omitted. For `--from 1:30 --to 120`, an 85–95 s line
 is included whole. A line ending at 90 or starting at 120 is excluded. Speaker filters intersect
 the window. Without `--segments`, elapsed bounds on `show` are invalid.
+
+**`--max-chars`** budgets whole segment texts in Swift characters after speaker and time filters.
+It excludes notes, metadata, JSON framing and the rendered message. The default is unlimited.
+Repeat the request with the same filters and budget, passing `next_offset` to `--offset`.
+Increase the budget to the reported minimum if the first remaining segment cannot fit.
+Restart if `updated_at` changes. The offset is a filtered segment index starting at zero.
 
 **Action items** come from existing summaries in meeting date order, newest first.
 `--owner` matches a case-insensitive substring. Omit it to include unowned items.

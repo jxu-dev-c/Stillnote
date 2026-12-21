@@ -20,15 +20,14 @@ struct StillnoteCLI {
             exit(argv.isEmpty ? 2 : 0)
         }
 
-        var wantsJSON = false
         do {
             let invocation = try CommandCatalog.parse(argv, standardInput: readStandardInput())
-            wantsJSON = invocation.wantsJSON
-            let response = await run(invocation)
+            var response = await run(invocation).advising(invocation.request)
+            if let projection = invocation.projection { response = try projection.apply(to: response) }
             emit(response, json: invocation.wantsJSON)
             exit(exitCode(response.code))
         } catch {
-            emit(CLIResponse.failure(error), json: wantsJSON)
+            emit(CLIResponse.failure(error), json: CommandCatalog.requestsJSON(argv))
             exit(exitCode((error as? CLIError)?.code ?? .failed))
         }
     }
@@ -86,7 +85,8 @@ struct StillnoteCLI {
         } else if response.isSuccess {
             print(response.message)
         } else {
-            FileHandle.standardError.write(Data((response.message + "\n").utf8))
+            let guidance = response.hint.map { "\nHint: \($0)" } ?? ""
+            FileHandle.standardError.write(Data((response.message + guidance + "\n").utf8))
         }
     }
 
@@ -98,7 +98,8 @@ struct StillnoteCLI {
             "\"ok\": \(response.isSuccess)",
             "\"message\": \(quoted(response.message))",
         ]
-        if let payload = response.payload {
+        if let hint = response.hint { fields.append("\"hint\": \(quoted(hint))") }
+        if response.isSuccess, let payload = response.payload {
             // The payload arrives already pretty-printed; re-indent it so the whole object reads
             // as one document rather than two nested ones.
             let indented = payload.text.split(separator: "\n", omittingEmptySubsequences: false)

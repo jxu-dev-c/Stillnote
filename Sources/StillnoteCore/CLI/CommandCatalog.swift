@@ -57,6 +57,7 @@ public struct CLIInvocation: Sendable {
     public var spec: CommandSpec
     public var request: CLIRequest
     public var wantsJSON: Bool
+    public var projection: FieldProjection?
     public var timeout: Double
 
     public init(spec: CommandSpec, request: CLIRequest, wantsJSON: Bool, timeout: Double) {
@@ -86,21 +87,21 @@ public enum CommandCatalog {
         CommandSpec(
             path: ["list"],
             summary: "List meetings, newest first.",
-            valueOptions: ["limit", "since", "until", "status", "speaker", "tag"],
+            valueOptions: ["limit", "cursor", "since", "until", "updated-since", "status", "speaker", "tag", "fields"],
             booleanOptions: ["all"]
         ),
         CommandSpec(
             path: ["show"],
             summary: "Show one meeting: its summary, notes, speakers, and optionally its transcript.",
             positionals: ["meeting"],
-            valueOptions: ["speaker", "from", "to"],
+            valueOptions: ["speaker", "from", "to", "max-chars", "offset", "fields"],
             booleanOptions: ["segments"]
         ),
         CommandSpec(
             path: ["search"],
             summary: "Search titles, transcripts, summaries, and notes.",
             positionals: ["query"],
-            valueOptions: ["in", "speaker", "since", "until", "limit", "context"],
+            valueOptions: ["in", "speaker", "since", "until", "updated-since", "limit", "cursor", "context"],
             booleanOptions: ["all"]
         ),
         CommandSpec(
@@ -108,6 +109,16 @@ public enum CommandCatalog {
             summary: "Export one meeting as md, txt, srt, or json.",
             positionals: ["meeting"],
             valueOptions: ["format", "out"]
+        ),
+        CommandSpec(
+            path: ["stats"],
+            summary: "Total saved meeting time by local creation date, optionally grouped by day, week or month.",
+            valueOptions: ["since", "until", "speaker", "by"]
+        ),
+        CommandSpec(
+            path: ["speaker", "talk-time"],
+            summary: "Measure attributed speech in one meeting or across a date range.",
+            positionals: ["meeting?"], valueOptions: ["since", "until"]
         ),
         CommandSpec(
             path: ["actions", "list"],
@@ -386,6 +397,40 @@ public enum CommandCatalog {
 
     // MARK: - Parsing
 
+    private enum Argument {
+        case positional(String)
+        case option(String, String?)
+    }
+
+    /// Tokenize even an invalid invocation so a parse failure uses the requested stream.
+    /// "--json" consumed as an option value or following "--" is ordinary user data.
+    private static func arguments(_ argv: [String], spec: CommandSpec?) -> [Argument] {
+        let valueOptions = Set((spec?.valueOptions ?? []) + globalValues)
+        var tokens = argv.dropFirst(spec?.path.count ?? 0).makeIterator()
+        var result: [Argument] = []
+        var literal = false
+        while let token = tokens.next() {
+            if literal || !token.hasPrefix("--") {
+                result.append(.positional(token))
+            } else if token == "--" {
+                literal = true
+            } else {
+                let parts = token.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let name = String(parts[0])
+                let value = parts.count == 2 ? String(parts[1]) : (valueOptions.contains(name) ? tokens.next() : nil)
+                result.append(.option(name, value))
+            }
+        }
+        return result
+    }
+
+    public static func requestsJSON(_ argv: [String]) -> Bool {
+        arguments(argv, spec: match(argv)).contains {
+            if case .option("json", nil) = $0 { return true }
+            return false
+        }
+    }
+
     public static func parse(
         _ argv: [String], standardInput: @autoclosure () -> String? = nil
     ) throws -> CLIInvocation {
@@ -393,7 +438,6 @@ public enum CommandCatalog {
         guard let spec = match(argv) else {
             throw CLIError.usage("Unknown command '\(first)'. Run 'stillnote help'.")
         }
-        let tokens = Array(argv.dropFirst(spec.path.count))
 
         var positionals: [String] = []
         var values: [String: String] = [:]
@@ -401,41 +445,23 @@ public enum CommandCatalog {
         let valueOptions = Set(spec.valueOptions + globalValues)
         let booleanOptions = Set(spec.booleanOptions + globalBooleans)
 
-        var index = 0
-        var literal = false
-        while index < tokens.count {
-            let token = tokens[index]
-            index += 1
-            if literal || !token.hasPrefix("--") {
-                positionals.append(token)
-                continue
-            }
-            if token == "--" {
-                literal = true
-                continue
-            }
-            let body = String(token.dropFirst(2))
-            let name: String
-            var inline: String?
-            if let separator = body.firstIndex(of: "=") {
-                name = String(body[body.startIndex..<separator])
-                inline = String(body[body.index(after: separator)...])
-            } else {
-                name = body
-            }
-            if valueOptions.contains(name) {
-                if let inline {
-                    values[name] = inline
-                } else {
-                    guard index < tokens.count else { throw CLIError.usage("--\(name) needs a value.") }
-                    values[name] = tokens[index]
-                    index += 1
+        for argument in arguments(argv, spec: spec) {
+            switch argument {
+            case .positional(let value):
+                positionals.append(value)
+            case .option(let name, let value):
+                guard values[name] == nil, !flags.contains(name) else {
+                    throw CLIError.usage("Option '--\(name)' may only be given once.")
                 }
-            } else if booleanOptions.contains(name) {
-                guard inline == nil else { throw CLIError.usage("--\(name) does not take a value.") }
-                flags.insert(name)
-            } else {
-                throw CLIError.usage("Unknown option '--\(name)' for '\(spec.name)'.\n\n\(spec.usage)")
+                if valueOptions.contains(name) {
+                    guard let value else { throw CLIError.usage("--\(name) needs a value.") }
+                    values[name] = value
+                } else if booleanOptions.contains(name) {
+                    guard value == nil else { throw CLIError.usage("--\(name) does not take a value.") }
+                    flags.insert(name)
+                } else {
+                    throw CLIError.usage("Unknown option '--\(name)' for '\(spec.name)'.\n\n\(spec.usage)")
+                }
             }
         }
 
@@ -445,7 +471,7 @@ public enum CommandCatalog {
         flags.remove("help")
         var timeout = spec.timeout
         if let raw = values.removeValue(forKey: "timeout") {
-            guard let parsed = Double(raw), parsed > 0 else {
+            guard let parsed = Double(raw), parsed > 0, parsed.isFinite, parsed < Double(Int.max) else {
                 throw CLIError.usage("--timeout needs a positive number of seconds.")
             }
             timeout = parsed
@@ -466,9 +492,14 @@ public enum CommandCatalog {
             throw CLIError.usage("'\(spec.name)' takes at most \(spec.positionals.count) argument(s).\n\n\(spec.usage)")
         }
 
+        let projection = try values.removeValue(forKey: "fields").map {
+            guard wantsJSON else { throw CLIError.usage("--fields requires --json.") }
+            return try FieldProjection($0, command: spec.path)
+        }
+
         // Only the commands that say they read a body pay the cost of draining stdin.
         let readsStandardInput = flags.contains("stdin") || flags.contains("json-stdin")
-        return CLIInvocation(
+        var invocation = CLIInvocation(
             spec: spec,
             request: CLIRequest(
                 command: spec.path, positionals: positionals, values: values, flags: flags,
@@ -477,5 +508,7 @@ public enum CommandCatalog {
             wantsJSON: wantsJSON,
             timeout: timeout
         )
+        invocation.projection = projection
+        return invocation
     }
 }

@@ -131,11 +131,15 @@ public actor Store {
             sqlite3_bind_text(statement, Int32(index + 1), value, Int32(value.utf8.count), transient)
         }
         var rows: [Data] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
             if let text = sqlite3_column_text(statement, 0) {
                 rows.append(Data(String(cString: text).utf8))
             }
+            step = sqlite3_step(statement)
         }
+        // A failed step must never look like a complete result or a missing opt-out.
+        guard step == SQLITE_DONE else { throw StoreError.query(String(cString: sqlite3_errmsg(database))) }
         return rows
     }
 
@@ -294,12 +298,14 @@ public actor Store {
         MeetingSnapshot(meeting: try get(id), item: try libraryItem(id))
     }
 
+    /// For queries that need no transcript, summary, notes or links.
+    func queryMetadata() throws -> [Meeting] {
+        if readOnly, try !hasTable("meeting_library") { return try list() }
+        return try libraryRows().map(\.record)
+    }
+
     public func resolveMeeting(_ reference: String) throws -> Meeting {
-        // Pre-index libraries still support read-only commands without a migration.
-        if readOnly, try !hasTable("meeting_library") {
-            return try MeetingQuery.resolve(reference, in: list())
-        }
-        let record = try MeetingQuery.resolve(reference, in: libraryRows().map(\.record))
+        let record = try MeetingQuery.resolve(reference, in: queryMetadata())
         return try get(record.id)
     }
 

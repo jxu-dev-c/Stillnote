@@ -4,6 +4,45 @@ import Testing
 @testable import StillnoteCore
 
 @Suite struct CommandParsingTests {
+    @Test func rejectsDuplicateOptionsBeforeReadingStdinAndHonorsLiterals() throws {
+        var didRead = false
+        func body() -> String { didRead = true; return "draft" }
+        for args in [
+            ["list", "--speaker", "Sam", "--speaker=Sam"], ["list", "--json", "--json"],
+            ["search", "x", "--timeout=1", "--timeout", "2"],
+            ["summarize", "a", "--allow-remote", "--allow-remote"],
+            ["notes", "set", "a", "--stdin", "--stdin"], ["list", "--timeout", "inf"]
+        ] {
+            #expect(throws: CLIError.self) { try CommandCatalog.parse(args, standardInput: body()) }
+        }
+        #expect(!didRead)
+        #expect(!CommandCatalog.requestsJSON(["show", "--", "--json"]))
+        #expect(!CommandCatalog.requestsJSON(["notes", "set", "a", "--text", "--json"]))
+        #expect(CommandCatalog.requestsJSON(["list", "--bad", "--json"]))
+        #expect(try CommandCatalog.parse(["notes", "set", "a", "--text", "--json"]).request.value("text") == "--json")
+        let unknown = CommandRunner.help(CLIRequest(command: ["help"], positionals: ["nope"]))
+        #expect(unknown.code == .usage && unknown.payload == nil)
+    }
+
+    @Test func hintsAreContextualAndOlderEnvelopesRemainReadable() throws {
+        let old = try JSONDecoder().decode(CLIResponse.self, from: Data(#"{"code":"ambiguous","message":"which?"}"#.utf8))
+        #expect(old.hint == nil)
+        for (command, lookup) in [(["speaker", "show"], "speaker list"), (["tag", "show"], "tag list"),
+                                  (["show"], "meeting ID")] {
+            let response = old.advising(CLIRequest(command: command))
+            #expect(response.message == old.message && response.code == old.code)
+            #expect(response.hint?.contains(lookup) == true)
+            #expect(try JSONDecoder().decode(CLIResponse.self, from: JSONEncoder().encode(response)) == response)
+        }
+        let request = CLIRequest(command: ["summarize"])
+        for code in [CLICode.requiresApp, .unavailable, .notReady, .busy] {
+            let response = CLIResponse(code: code, message: "wait").advising(request)
+            #expect(response.hint != nil && response.hint?.contains("allow-remote") == false)
+        }
+        #expect(CLIResponse.failure(CLIError.failed("unknown")).advising(request).hint == nil)
+        #expect(CLIResponse(message: "done").advising(request).hint == nil)
+    }
+
     @Test func matchesTheLongestCommandPath() throws {
         #expect(try CommandCatalog.parse(["summary", "show", "abc"]).spec.path == ["summary", "show"])
         #expect(try CommandCatalog.parse(["record", "stop"]).spec.path == ["record", "stop"])

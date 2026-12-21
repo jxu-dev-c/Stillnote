@@ -56,7 +56,36 @@ class CommandContract(unittest.TestCase):
         error = self.invoke("show", "missing", "--json", status=4)
         self.assertEqual(error["code"], "not_found")
         self.assertIn(error["message"], self.invoke("show", "missing", status=4, structured=False))
-        self.assertIn("Unknown option", self.invoke("list", "--bad", "--json", status=2, structured=False))
+        self.assertIn(error["hint"], self.invoke("show", "missing", status=4, structured=False))
+        self.assertEqual(self.invoke("list", "--bad", "--json", status=2)["code"], "usage")
+        self.assertIn("Unknown option", self.invoke("list", "--bad", status=2, structured=False))
+
+    def test_parser_streams(self):
+        for args in [("list", "--json", "--json"), ("help", "unknown", "--json"),
+                     ("show", "aa11", "--speaker=A", "--speaker", "B", "--json"),
+                     ("list", "--timeout=2", "--timeout", "1", "--json"),
+                     ("record", "discard", "--help", "--help", "--json"),
+                     ("transcript", "replace", "a", "b", "--all", "--all", "--json")]:
+            self.assertEqual(self.invoke(*args, status=2)["code"], "usage")
+        self.assertIn("Unknown help topic", self.invoke("help", "unknown", status=2, structured=False))
+        self.assertIn("Unknown option", self.invoke("list", "--speaker", "--json", "--bad",
+                                                   status=2, structured=False))
+        self.assertIn("at most", self.invoke("show", "aa11", "--", "--json", status=2, structured=False))
+        self.assertIn("commands", self.invoke("help", "speaker", "--json")["result"])
+        self.assertIn("commands", self.invoke("show", "--help", "--json")["result"])
+        self.assertNotIn("hint", self.invoke("list", "--json"))
+
+    def test_projection_does_not_repeat_excluded_content(self):
+        self.meeting.update(segments=[dict(id="s1", start=1, end=2, speaker="s", text="Hidden line")],
+                            speakers={"s": "Sam"})
+        with self.connection as db:
+            db.execute("UPDATE meetings SET data=? WHERE id='aa11'", (json.dumps(self.meeting),))
+        projected = self.invoke("show", "aa11", "--json", "--segments", "--fields", "summary,segments.id")
+        self.assertEqual(projected["result"], {"segments": [{"id": "s1"}]})
+        self.assertNotIn("Hidden line", json.dumps(projected))
+        self.assertNotIn("Private note", json.dumps(projected))
+        error = self.invoke("show", "nope", "--json", "--fields", "id", status=4)
+        self.assertEqual(error, self.invoke("show", "nope", "--json", status=4))
 
     def test_offline_policy(self):
         with self.connection as db:

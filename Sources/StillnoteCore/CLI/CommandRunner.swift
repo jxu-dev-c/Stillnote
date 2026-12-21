@@ -26,6 +26,10 @@ public enum CommandRunner {
             return try await show(request, store: store)
         case ["search"]:
             return try await search(request, store: store)
+        case ["stats"]:
+            return try await stats(request, store: store)
+        case ["speaker", "talk-time"]:
+            return try await talkTime(request, store: store)
         case ["actions", "list"]:
             return try await actions(request, store: store)
         case ["export"]:
@@ -54,10 +58,13 @@ public enum CommandRunner {
         let commands = requested.flatMap { name in
             CommandCatalog.commands.filter { $0.name == name || $0.path.first == name }
         } ?? CommandCatalog.commands
+        if let requested, commands.isEmpty {
+            return CLIError.usage("Unknown help topic '\(requested)'. Run 'stillnote help'.").response
+        }
         return CLIResponse(
             code: .ok,
             message: CommandCatalog.help(command: requested),
-            payload: try? CLIJSON(HelpPayload(commands: commands.isEmpty ? CommandCatalog.commands : commands))
+            payload: try? CLIJSON(HelpPayload(commands: commands))
         )
     }
 
@@ -65,6 +72,12 @@ public enum CommandRunner {
         var filter = MeetingFilter()
         if let since = request.value("since") { filter.since = try MeetingQuery.range(since).start }
         if let until = request.value("until") { filter.until = try MeetingQuery.range(until).end }
+        if let raw = request.value("updated-since") {
+            guard let instant = MeetingQuery.instant(raw) else {
+                throw CLIError.usage("--updated-since needs an ISO-8601 instant with a timezone, e.g. 2026-09-08T12:00:00Z.")
+            }
+            filter.updatedSince = instant
+        }
         if let raw = request.value("status") {
             guard let status = MeetingStatus(rawValue: raw.lowercased()) else {
                 let known = ["ready", "transcribing", "transcribed", "summarizing", "complete", "error"]
@@ -97,7 +110,8 @@ public enum CommandRunner {
         let tags = try await store.tags()
         if let reference = request.value("tag") { filter.tagID = try TagQuery.resolve(reference, in: tags).id }
         let meetings = MeetingQuery.filter(try await store.list(), filter)
-        let digests = meetings.prefix(limit).map { MeetingDigest($0, tags: tags) }
+        let page = try MeetingPage(meetings, request: request, limit: limit)
+        let digests = page.rows.map { MeetingDigest($0, tags: tags) }
         var lines: [String]
         if digests.isEmpty {
             lines = ["No meetings match."]
@@ -113,7 +127,9 @@ public enum CommandRunner {
             lines.append("")
         }
         lines.append("Showing \(digests.count) of \(meetings.count) meeting(s).")
-        return try .success(lines.joined(separator: "\n"), ListPayload(digests, total: meetings.count))
+        if let cursor = page.next { lines.append("Continue with --cursor \(cursor)") }
+        let payload = ListPayload(digests, total: meetings.count, nextCursor: page.next)
+        return try .success(lines.joined(separator: "\n"), payload)
     }
 
     static func meeting(_ request: CLIRequest, store: Store) async throws -> Meeting {
@@ -174,8 +190,11 @@ public enum CommandRunner {
         }
         if let segments = payload.segments {
             lines += ["", "Transcript:"]
-            lines += segments.map { "[\(Formatting.timestamp($0.start))] \($0.speakerName): \($0.text)" }
+            lines += segments.map { "[\(Formatting.timestamp($0.start))] [\($0.id)] \($0.speakerName): \($0.text)" }
             if segments.isEmpty { lines.append("  (nothing matched)") }
+            if let offset = payload.nextOffset {
+                lines.append("More transcript available. Continue with the same filters and --offset \(offset).")
+            }
         }
         return lines.joined(separator: "\n")
     }
@@ -188,7 +207,8 @@ public enum CommandRunner {
             try await store.list(), query: query, fields: try MeetingQuery.fields(request.value("in")),
             filter: filter, context: context
         )
-        let results = Array(matched.prefix(limit))
+        let page = try MeetingPage(matched, request: request, limit: limit)
+        let results = Array(page.rows)
         var lines: [String]
         if results.isEmpty {
             lines = ["Nothing matched '\(query)'."]
@@ -200,14 +220,17 @@ public enum CommandRunner {
                 for hit in result.hits.prefix(8) {
                     let where_ = hit.start.map { "[\(Formatting.timestamp($0))]" } ?? "[\(hit.field.rawValue)]"
                     let who = hit.speaker.map { "\($0): " } ?? ""
-                    lines.append("  \(where_) \(who)\(hit.snippet)")
+                    let segment = hit.segmentID.map { " [\($0)]" } ?? ""
+                    lines.append("  \(where_)\(segment) \(who)\(hit.snippet)")
                 }
                 if result.hits.count > 8 { lines.append("  … \(result.hits.count - 8) more in this meeting") }
                 lines.append("")
             }
         }
         lines.append("Showing \(results.count) of \(matched.count) matching meeting(s).")
-        return try .success(lines.joined(separator: "\n"), SearchPayload(query: query, results: results, total: matched.count))
+        if let cursor = page.next { lines.append("Continue with --cursor \(cursor)") }
+        let payload = SearchPayload(query: query, results: results, total: matched.count, nextCursor: page.next)
+        return try .success(lines.joined(separator: "\n"), payload)
     }
 
     static func export(_ request: CLIRequest, store: Store) async throws -> CLIResponse {

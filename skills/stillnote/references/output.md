@@ -11,12 +11,14 @@ With a library but no matching meeting, `stillnote show missing --json` exits 4.
 `result` on failure.
 
 ```json
-{"code":"not_found","ok":false,"message":"No meeting matches 'missing'."}
+{"code":"not_found","ok":false,"message":"No meeting matches 'missing'.","hint":"Choose a full meeting ID from 'stillnote list'."}
 ```
 
 Without JSON, `stillnote show missing` writes the error to **stderr** and exits 4.
-An invalid option fails during parsing, before the client sets JSON mode. Even with a JSON flag
-the diagnostic goes to stderr and the process exits 2. Successful text goes to stdout.
+An unknown option exits 2 with `code: usage` on stdout when a real JSON flag is present.
+A literal `--json` after `--` or supplied as an option value does not enable JSON. Older builds
+can report parser errors on stderr even in JSON mode. Successful text goes to stdout.
+Optional `hint` gives a next step. Plain errors show it once on stderr.
 The other codes are `unavailable`, `not_ready`, `requires_app`, `ambiguous`, `busy`, `usage` and
 `failed`. Absent optional properties are omitted. The examples below show the inner `result`.
 
@@ -33,7 +35,10 @@ The other codes are `unavailable`, `not_ready`, `requires_app`, `ambiguous`, `bu
 ```
 
 For both list and search, `total` counts all matching meetings. `count` equals `returned` and the
-length of this page's array. `has_more` indicates that more meetings remain.
+length of this page's array. Only a page with `has_more: true` includes `next_cursor`.
+For a projection the message is "Selected fields." List retains its page metadata, while
+`show` returns only requested paths. Nested arrays keep their order and absent properties remain
+absent. Request `updated_at,truncated,next_offset` alongside projected transcript fields to resume.
 `status` is `ready`, `transcribing`, `transcribed`, `summarizing`, `complete`, or `error`.
 `duration` is seconds. Newest first. `tags` are tag names in the order they were applied, empty when untagged.
 
@@ -76,8 +81,33 @@ confirmed it yet; it is the match's similarity, 0–1. Assigning the speaker rem
 `cleanup` is present only when silence was trimmed from the saved recording, and records what was
 removed — that trim cannot be undone.
 
+With `--segments`, `truncated` reports whether a character budget cut the selection short.
+If true, `next_offset` is the index in the speaker- and time-filtered transcript for the next read.
 Use `segments[].id` as the `--segment` value for `transcript set`, and `speakers[].id` as the
 `--speaker` value for `speaker rename` and `speaker assign`.
+
+## `stats` and `speaker talk-time`
+
+```json
+{"count":3,"seconds":1350,"unknown_duration":1,"by":"month",
+ "buckets":[{"start":"2026-09","count":3,"seconds":1350,"unknown_duration":1}]}
+```
+
+Each live meeting counts once, including failed jobs, imports and individual split parts.
+Nonpositive or missing durations count as unknown and contribute zero seconds. Buckets use
+local creation dates in ascending order. Weeks start Monday. Without grouping, buckets are empty.
+
+```json
+{"meetings":2,"seconds":30,"meetings_without_speech":["bb22"],
+ "speakers":[{"name":"Ada","profile_id":"p1","seconds":24,"share":0.8},
+             {"name":"Sam","meeting_id":"aa11","speaker_id":"s2","seconds":6,"share":0.2}]}
+```
+
+Talk time merges overlapping speech by the same identity within each meeting and ignores silence
+and unusable intervals. Overlapping speakers each count. `share` divides by attributed speaker-seconds.
+No usable speech yields zero seconds and no speaker rows. Profile IDs can span meetings. Unlinked IDs
+are local to one meeting. The name is the latest observed display name. Diarization and voice links
+can be wrong.
 
 ## `actions list`
 
@@ -216,14 +246,14 @@ parts, which replace it, or the meeting itself; it is empty for a dry run. `name
 ```json
 { "query": "launch", "count": 1, "total": 1, "returned": 1, "has_more": false,
   "results": [
-    { "id": "aa11bb22cc33", "title": "Product launch planning", "created_at": "…",
+    { "id": "aa11bb22cc33", "title": "Product launch planning", "created_at": "…", "updated_at": "…",
       "speakers": ["Jackson", "Priya"], "matches": 2,
       "hits": [ { "field": "transcript", "snippet": "…the Sept launch…",
-                  "speaker": "Jackson", "start": 142.0 },
+                  "speaker": "Jackson", "start": 142.0, "segment_id": "s12" },
                 { "field": "summary", "snippet": "Plan the launch" } ] } ] }
 ```
 
-`field` is `title`, `transcript`, `summary`, or `notes`. `speaker` and `start` appear on
+`field` is `title`, `transcript`, `summary`, or `notes`. `segment_id`, `speaker` and `start` appear on
 transcript hits only; `start` is seconds, for seeking. `matches` counts occurrences, which can
 exceed `hits.length` when one passage contains several. JSON includes all hits for each returned meeting. Text previews eight per meeting. A long snippet is elided with `…`.
 

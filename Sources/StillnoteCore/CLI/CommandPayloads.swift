@@ -13,7 +13,7 @@ public struct SpeakerLine: Codable, Hashable, Sendable {
     /// match's similarity, 0–1.
     public var voiceMatch: Double?
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case id, name, profile
         case voiceMatch = "voice_match"
     }
@@ -34,7 +34,7 @@ public struct TranscriptLine: Codable, Hashable, Sendable {
     public var speakerName: String
     public var text: String
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case id, start, end, speaker, text
         case speakerName = "speaker_name"
     }
@@ -99,8 +99,10 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
     public var tags: [String]
     /// Present only when the transcript was asked for.
     public var segments: [TranscriptLine]?
+    public var truncated: Bool?
+    public var nextOffset: Int?
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, duration, status, stage, error, language, speakers, summary, notes, cleanup, segments, tags
         case source, progress
         case recordedAt = "recorded_at"
@@ -109,6 +111,8 @@ public struct MeetingPayload: Codable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case segmentCount = "segment_count"
+        case truncated
+        case nextOffset = "next_offset"
         case contextLinks = "context_links"
         case hasVideo = "has_video"
     }
@@ -149,18 +153,21 @@ public struct ListPayload: Codable, Hashable, Sendable {
     public var total: Int
     public var returned: Int
     public var hasMore: Bool
+    public var nextCursor: String?
     public var meetings: [MeetingDigest]
 
     enum CodingKeys: String, CodingKey {
         case count, total, returned, meetings
         case hasMore = "has_more"
+        case nextCursor = "next_cursor"
     }
 
-    public init(_ meetings: [MeetingDigest], total: Int? = nil) {
+    public init(_ meetings: [MeetingDigest], total: Int? = nil, nextCursor: String? = nil) {
         self.count = meetings.count
         self.total = total ?? meetings.count
         returned = meetings.count
-        hasMore = returned < self.total
+        self.nextCursor = nextCursor
+        hasMore = nextCursor != nil
         self.meetings = meetings
     }
 }
@@ -171,19 +178,22 @@ public struct SearchPayload: Codable, Hashable, Sendable {
     public var total: Int
     public var returned: Int
     public var hasMore: Bool
+    public var nextCursor: String?
     public var results: [SearchResult]
 
     enum CodingKeys: String, CodingKey {
         case query, count, total, returned, results
         case hasMore = "has_more"
+        case nextCursor = "next_cursor"
     }
 
-    public init(query: String, results: [SearchResult], total: Int? = nil) {
+    public init(query: String, results: [SearchResult], total: Int? = nil, nextCursor: String? = nil) {
         self.query = query
         self.count = results.count
         self.total = total ?? results.count
         returned = results.count
-        hasMore = returned < self.total
+        self.nextCursor = nextCursor
+        hasMore = nextCursor != nil
         self.results = results
     }
 }

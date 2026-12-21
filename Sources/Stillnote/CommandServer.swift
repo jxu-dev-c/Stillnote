@@ -69,6 +69,10 @@ final class CommandServer {
     // MARK: - Dispatch
 
     func handle(_ request: CLIRequest) async -> CLIResponse {
+        await dispatch(request).advising(request)
+    }
+
+    private func dispatch(_ request: CLIRequest) async -> CLIResponse {
         guard let model else { return CLIResponse(code: .unavailable, message: "Stillnote is shutting down.") }
         guard model.settings.cli.enabled else {
             return CLIResponse(

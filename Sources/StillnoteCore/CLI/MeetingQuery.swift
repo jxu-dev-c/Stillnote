@@ -7,6 +7,7 @@ public enum SearchField: String, Codable, CaseIterable, Sendable {
 public struct MeetingFilter: Hashable, Sendable {
     public var since: Date?
     public var until: Date?
+    public var updatedSince: Date?
     public var status: MeetingStatus?
     /// Substring of a speaker's display name or diarization id, matched case-insensitively.
     public var speaker: String?
@@ -32,14 +33,19 @@ public struct SearchHit: Codable, Hashable, Sendable {
     public var snippet: String
     public var speaker: String?
     public var start: Double?
+    public var segmentID: String?
 
-    enum CodingKeys: String, CodingKey { case field, snippet, speaker, start }
+    enum CodingKeys: String, CodingKey {
+        case field, snippet, speaker, start
+        case segmentID = "segment_id"
+    }
 
-    public init(field: SearchField, snippet: String, speaker: String? = nil, start: Double? = nil) {
+    public init(field: SearchField, snippet: String, speaker: String? = nil, start: Double? = nil, segmentID: String? = nil) {
         self.field = field
         self.snippet = snippet
         self.speaker = speaker
         self.start = start
+        self.segmentID = segmentID
     }
 }
 
@@ -47,6 +53,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var createdAt: String
+    public var updatedAt: String?
     public var speakers: [String]
     public var matches: Int
     public var hits: [SearchHit]
@@ -54,6 +61,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, speakers, matches, hits
         case createdAt = "created_at"
+        case updatedAt = "updated_at"
     }
 }
 
@@ -77,7 +85,7 @@ public struct MeetingDigest: Codable, Hashable, Sendable {
     /// Names of the meeting's tags, in the order they were applied.
     public var tags: [String]
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, duration, status, speakers, segments, tags
         case source, progress
         case recordedAt = "recorded_at"
@@ -139,11 +147,27 @@ public enum MeetingQuery {
         return (start, end)
     }
 
+    /// Foundation's ISO8601DateFormatter also accepts a valid prefix of malformed input and
+    /// normalizes impossible days. Validate the entire instant and retain sub-millisecond edits.
+    static func instant(_ raw: String) -> Date? {
+        guard let match = raw.wholeMatch(of: #/([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.([0-9]+))?(Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])/#),
+              let year = Int(match.1), let month = Int(match.2), let day = Int(match.3),
+              DateComponents(year: year, month: month, day: day).isValidDate(in: Calendar(identifier: .gregorian)),
+              let base = Meeting.parseTimestamp(String(raw.prefix(19)) + match.5) else { return nil }
+        let fraction = match.4.flatMap { Double("0." + $0) } ?? 0
+        return base.addingTimeInterval(fraction)
+    }
+
     public static func filter(_ meetings: [Meeting], _ filter: MeetingFilter) -> [Meeting] {
         var result = meetings.filter { meeting in
-            let date = meeting.createdDate
-            if let since = filter.since, date < since { return false }
-            if let until = filter.until, date >= until { return false }
+            if filter.since != nil || filter.until != nil {
+                let date = meeting.createdDate
+                if let since = filter.since, date < since { return false }
+                if let until = filter.until, date >= until { return false }
+            }
+            if let since = filter.updatedSince {
+                guard let date = instant(meeting.updatedAt), date >= since else { return false }
+            }
             if let status = filter.status, meeting.status != status { return false }
             if let speaker = filter.speaker, !speaker.isEmpty, !mentions(speaker, in: meeting) { return false }
             if let tagID = filter.tagID, !meeting.tagIDs.contains(tagID) { return false }
@@ -243,7 +267,7 @@ public enum MeetingQuery {
                         field: .transcript,
                         snippet: snippet(segment.text, around: needle, context: context),
                         speaker: meeting.speakerName(segment.speaker),
-                        start: segment.start
+                        start: segment.start, segmentID: segment.id
                     ))
                 }
             }
@@ -271,7 +295,7 @@ public enum MeetingQuery {
 
             guard matches > 0 else { continue }
             results.append(SearchResult(
-                id: meeting.id, title: meeting.title, createdAt: meeting.createdAt,
+                id: meeting.id, title: meeting.title, createdAt: meeting.createdAt, updatedAt: meeting.updatedAt,
                 speakers: meeting.orderedSpeakerIDs().map { meeting.speakerName($0) },
                 matches: matches, hits: hits
             ))
@@ -299,7 +323,7 @@ public enum MeetingQuery {
     /// A window around the first match, so a long note or a long segment stays readable.
     static func snippet(_ text: String, around needle: String, context: Int) -> String {
         let collapsed = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-        guard context > 0, collapsed.count > context * 2 + needle.count,
+        guard context > 0, context < (collapsed.count - needle.count + 1) / 2,
               let found = collapsed.range(of: needle, options: [.caseInsensitive])
         else { return collapsed }
         let start = collapsed.index(found.lowerBound, offsetBy: -context, limitedBy: collapsed.startIndex)

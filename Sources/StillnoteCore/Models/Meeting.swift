@@ -58,7 +58,7 @@ public struct MeetingSummary: Codable, Hashable, Sendable {
     /// context was sent, or set by hand. See `Meeting.summaryContextChanged`.
     public var contextFingerprint: String?
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case overview
         case keyPoints = "key_points"
         case decisions
@@ -92,7 +92,7 @@ public struct MeetingCleanup: Codable, Hashable, Sendable {
     public var tail: Double
     public var appliedAt: String
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case head, tail
         case originalDuration = "original_duration"
         case appliedAt = "applied_at"

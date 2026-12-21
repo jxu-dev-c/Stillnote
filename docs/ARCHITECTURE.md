@@ -316,6 +316,14 @@ creates nothing and rejects writes — when the app is closed. Write and record 
 that the app must be open rather than opening a second writer. The CLI resolves paths with
 `Paths.resolve`, never `Paths.standard`, which can adopt a development checkout's data.
 
+A meeting cursor is an opaque boundary on descending creation timestamp and ID. Total counts
+precede that boundary. Update filtering compares inclusive instants independently of creation
+dates. Transcript continuation counts filtered segments and budgets whole texts before rendering.
+JSON field selection happens only on the client, after the socket reply. The client replaces the
+rendered message for projected successes. Error envelopes may include a recovery hint.
+Stats read metadata without a meeting cap. Speaker time unions intervals per meeting and profile,
+using a meeting-local identity when no profile is linked.
+
 Single-meeting reads use the library metadata to resolve references before loading one document.
 Pre-index read-only stores fall back to the full documents. The CLI adds summary staleness only
 when encoding detail. Transcript windows select whole overlapping segments on saved playback

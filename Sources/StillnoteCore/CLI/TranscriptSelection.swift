@@ -35,18 +35,46 @@ struct MediaWindow {
 extension MeetingPayload {
     mutating func selectSegments(_ request: CLIRequest, in meeting: Meeting) throws {
         let bounded = request.value("from") != nil || request.value("to") != nil
+        let maxChars = try request.integer("max-chars")
+        let offset = try request.integer("offset")
         guard request.has("segments") else {
-            if bounded { throw CLIError.usage("--from and --to require --segments.") }
+            if bounded || maxChars != nil || offset != nil {
+                throw CLIError.usage("--from, --to, --max-chars and --offset require --segments.")
+            }
             return
+        }
+        if let maxChars, maxChars <= 0 { throw CLIError.usage("--max-chars needs a positive number.") }
+        if let offset, maxChars == nil || offset < 0 {
+            throw CLIError.usage("--offset needs a nonnegative index and --max-chars.")
         }
         let window = try MediaWindow(request)
         let speaker = request.value("speaker") ?? ""
-        segments = meeting.segments.compactMap { segment in
+        let start = offset ?? 0
+        var remaining = maxChars
+        var index = 0
+        var selected: [TranscriptLine] = []
+        for segment in meeting.segments {
             if bounded && (segment.end <= window.from || segment.start >= window.to || segment.start >= segment.end) {
-                return nil
+                continue
             }
-            if !speaker.isEmpty && !MeetingQuery.mentions(speaker, for: segment, in: meeting) { return nil }
-            return TranscriptLine(segment, in: meeting)
+            if !speaker.isEmpty && !MeetingQuery.mentions(speaker, for: segment, in: meeting) { continue }
+            defer { index += 1 }
+            if index < start { continue }
+            if let budget = remaining {
+                let count = segment.text.count
+                guard count <= budget else {
+                    guard !selected.isEmpty else {
+                        throw CLIError.usage("Segment at offset \(index) needs at least --max-chars \(count).")
+                    }
+                    nextOffset = index
+                    break
+                }
+                remaining = budget - count
+            }
+            selected.append(TranscriptLine(segment, in: meeting))
         }
+        guard start <= index else { throw CLIError.usage("--offset exceeds the filtered segment count.") }
+        truncated = nextOffset != nil
+        segments = selected
     }
 }
