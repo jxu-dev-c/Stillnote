@@ -620,3 +620,9 @@ read/bulk operations retain their contracts and can transiently load multiple me
 they do not populate the UI's detail cache. The index remains in the same private database
 and adds disk space, not a resident full-library text cache. See
 [measurements and verification](LIBRARY-PERFORMANCE.md).
+
+## Transcript-ready design review
+
+The [transcript-ready proposal](TRANSCRIPT-READY.md) documents the successful commit boundary,
+minimal event and review requirements for a future UI-only opt-in. Only the synthetic model
+check supplies an event receiver. No execution surface exists in the app or command protocol.

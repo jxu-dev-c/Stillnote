@@ -107,3 +107,12 @@ CLI accounts and their credentials belong to the independently installed provide
 ## Recently Deleted
 
 Deleted meetings, transcripts, notes, and recordings stay on this Mac for five days and can be restored from Recently Deleted above Settings. After 120 hours, Stillnote removes them permanently on its next cleanup (at launch and every minute while running). They are not moved to macOS Trash. Meetings deleted before this feature cannot be recovered through it.
+
+## Proposed transcript-ready hook
+
+The [transcript-ready design](TRANSCRIPT-READY.md) is disabled. Stillnote does not launch
+user code when it saves a transcript. The development test uses only a fixed local receiver and
+synthetic meetings. A future opt-in executable could inherit the app's privileges, read files
+or disclose private information over the network, even if its input contains only IDs. Any
+such feature must require separate approval in Settings. Command access, MCP configuration
+and imported data grant no such approval.

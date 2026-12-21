@@ -184,6 +184,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(persistedCleanup.sensitivity == .aggressive)
         try await checkPeopleLayout(model)
         await model.shutdown()
+        try await checkTranscriptReady(root.appendingPathComponent("event-test"))
         print("PASS: first-run and resumed setup, settings, metadata-only load, on-demand detail, background search, CLI edits to unopened meetings, revisions, rapid selection, edit refresh, eviction, deletion, missing detail, and deleting or discarding a recording")
     }
 

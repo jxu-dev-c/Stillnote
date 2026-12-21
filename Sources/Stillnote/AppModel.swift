@@ -78,7 +78,23 @@ final class AppModel {
     let agentJobs = AgentJobLimiter()
     private let commands = CommandServer()
     @ObservationIgnored let meetingReminder = MeetingReminder()
+    /// An internal, nonblocking seam for the transcript-ready design review. The shipped
+    /// app supplies no receiver. There is no executable or user configuration here.
+    struct TranscriptReady: Encodable, Sendable {
+        let version = 1
+        let event = "transcript_ready"
+        let meetingID: String
+        let runID: UUID
+        enum CodingKeys: String, CodingKey {
+            case version, event
+            case meetingID = "meeting_id"
+            case runID = "run_id"
+        }
+    }
+    private let transcriptReady: AsyncStream<TranscriptReady>.Continuation?
+
     @MainActor private final class TranscriptionRun {
+        let id = UUID()
         var task: Task<Void, Never>?
         var cancellationRequested = false
         var finishing = false
@@ -99,7 +115,9 @@ final class AppModel {
         let recorder: RecordingCoordinator
     }
 
-    init() {}
+    init(transcriptReady: AsyncStream<TranscriptReady>.Continuation? = nil) {
+        self.transcriptReady = transcriptReady
+    }
 
     // MARK: - First run
 
@@ -769,7 +787,10 @@ final class AppModel {
                 $0.stage = "Transcript ready"
                 $0.summary = nil
                 $0.error = nil
-            }) != nil else { return }
+            }) != nil else { throw ValidationError("The transcript could not be saved.") }
+            // Only the successful transcript commit produces an event. Never derive it from
+            // status, queue idleness, progress, recovery, or a follow-on summary.
+            transcriptReady?.yield(TranscriptReady(meetingID: id, runID: run.id))
             afterTranscription(id, summarize: thenSummarize, nameWithSuffix: thenName)
         } catch is CancellationError {
             await markTranscriptionStopped(id)
