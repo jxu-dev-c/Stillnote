@@ -5,7 +5,8 @@ their details here.
 
 ## Where to look
 
-- Product behavior and installation: [README.md](README.md).
+- Product behavior and installation: [README.md](README.md), [docs/USAGE.md](docs/USAGE.md), and
+  [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 - Development setup and verification: [CONTRIBUTING.md](CONTRIBUTING.md) and
   [scripts/check.sh](scripts/check.sh).
 - Module map, data contracts, and runtime behavior: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
