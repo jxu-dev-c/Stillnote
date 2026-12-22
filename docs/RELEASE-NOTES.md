@@ -2,6 +2,18 @@
 
 Local meeting recording and transcription for **Apple silicon Macs running macOS 15 or newer**.
 
+## What's new in 0.19.0
+
+- **Find a moment in a meeting.** Use the command line to search across meetings, read just
+  the transcript around a timestamp, or save that part of the recording as a WAV file.
+- **Follow up from the terminal.** Run `stillnote actions list` to find action items by owner
+  or meeting. Mark them done or reopen them without editing the rest of the summary.
+- **Automate transcription.** Import local audio or video with `stillnote import` and add
+  `--wait` to wait for the transcript. You can also cancel a queued or running transcription.
+- **Connect a trusted MCP client.** Run `stillnote mcp` to let a client search meetings and
+  read transcripts, speaker details, and action items. The tools are read-only. Only connect
+  clients you trust with meeting content.
+
 ## What's new in 0.18.0
 
 - **Guided setup:** Switch between the transcript and summary of a conversation about a team
