@@ -3,7 +3,7 @@
 A lightweight, private meeting notebook for your Mac. Record or import meetings, get
 speaker-labeled transcripts, and keep summaries and notes together.
 
-[![Stillnote in 30 seconds: recording, transcript, summary, search, and calendar](docs/media/stillnote-promo.webp)](docs/media/stillnote-promo.mp4)
+[![Stillnote in 30 seconds: recording, transcript, summary, search, and calendar](docs/media/stillnote-promo.avif)](docs/media/stillnote-promo.mp4)
 
 ## Features
 
