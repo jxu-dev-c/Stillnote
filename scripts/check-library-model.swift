@@ -96,15 +96,16 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         await model.edit("b") { $0.progress = 42 }
         require(model.meetingSearchRevision == revision)
         require(model.selectedMeeting?.id == "a")
-        await model.edit("b") { $0.title = "Renamed" }
+        try await checkSavedEdits(model)
         require(model.meetingSearchRevision > revision)
         let matches = try await model.searchMeetings("renamed")
         require(matches == ["b"])
-        let request = CLIRequest(command: ["transcript", "set"], positionals: ["b"],
-                                 values: ["segment": "1", "text": "Corrected through CLI"])
-        let response = try await Task.detached {
-            try CommandClient.send(request, to: paths.commandSocketURL.path, timeout: 10)
-        }.value
+        let found = try await send(["search", "Transcript b", "--in", "transcript"], to: model)
+        guard let hit = try found.payload?.decoded(SearchPayload.self).results.first,
+              let segmentID = hit.hits.first?.segmentID else { preconditionFailure("No addressable transcript hit") }
+        require(hit.id == "b" && segmentID == "1")
+        let response = try await send(["transcript", "set", hit.id, "--segment", segmentID,
+                                       "--text", "Corrected through CLI"], to: model)
         require(response.code == .ok)
         require(model.selectedMeeting?.id == "a")
         let corrected = try await model.searchMeetings("corrected through cli")
@@ -118,6 +119,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(model.selectedMeeting?.segments.first?.text == "Corrected through CLI")
         await model.edit("b") { $0.notes = "Live edit" }
         require(model.selectedMeeting?.notes == "Live edit")
+        try await checkCommandJobs(model)
         await model.loadDetail(nil)
         require(model.selectedMeeting == nil)
         await model.loadDetail("a")
@@ -147,6 +149,9 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         await model.restoreDeleted("deleted")
         require(model.libraryItem("deleted")?.duration == 1)
         require(FileManager.default.fileExists(atPath: paths.audioURL("deleted").path))
+        try await checkImportAndRecovery(model)
+        try await checkCommandSettings(model)
+        try await checkSummaryOverrides(model)
         try writeSession("discarded", paths: paths)
         await model.recorder.recover()
         // A confirmation left open for an earlier recording must not discard this one.
@@ -180,6 +185,7 @@ enum RootSheet: String, Identifiable { case record, importAudio; var id: String 
         require(persistedCleanup.sensitivity == .aggressive)
         try await checkPeopleLayout(model)
         await model.shutdown()
+        try await checkTranscriptReady(root.appendingPathComponent("event-test"))
         print("PASS: first-run and resumed setup, settings, metadata-only load, on-demand detail, background search, CLI edits to unopened meetings, revisions, rapid selection, edit refresh, eviction, deletion, missing detail, and deleting or discarding a recording")
     }
 

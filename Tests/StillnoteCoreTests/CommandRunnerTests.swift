@@ -253,8 +253,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: paths.dataDirectory.deletingLastPathComponent()) }
         try await store.saveProfile(SpeakerProfile(name: "Jackson"))
         for spec in CommandCatalog.commands where !spec.requiresApp {
-            // `status` is the one read command the CLI answers itself, from the paths it resolved.
-            guard spec.path != ["status"] else { continue }
+            // Status and the stdio adapter start on the client.
+            guard spec.path != ["status"], spec.path != ["mcp"] else { continue }
             let argv = spec.path + spec.positionals.compactMap { name in
                 name.hasSuffix("?") ? nil : ["query": "ANE", "profile": "Jackson", "tag": "Product"][name, default: "latest"]
             }

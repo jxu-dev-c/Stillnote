@@ -302,7 +302,13 @@ network port: the directory is already `0700` and the socket is `0600`, so only 
 reach it. `AppSettings.cli.enabled` (Settings → Command line) refuses every command when off, because
 the surface can switch on a microphone. Binding is exclusive, so a second instance finds the
 library already served and leaves it alone; a socket file left by a crash or a quit is reclaimed
-only after a connection proves nothing is listening.
+only after a connection proves nothing is listening. Each line is limited to 8 MiB.
+An oversized reply becomes a failure with no partial result. Offline status and reads enforce
+the persisted opt-out. Help and version are local to the client.
+
+List and search report the size of the whole filtered set before taking their first 50 or 20
+meetings respectively. A matching meeting can contain multiple hits and each hit can contain
+multiple occurrences. Text previews eight hits per meeting. JSON preserves all returned hits.
 
 Commands that only read are implemented once, in `CommandRunner`, against `Store`. The app answers
 them from its live store, and the CLI answers them itself — through `Store(readOnly:)`, which
@@ -310,8 +316,53 @@ creates nothing and rejects writes — when the app is closed. Write and record 
 that the app must be open rather than opening a second writer. The CLI resolves paths with
 `Paths.resolve`, never `Paths.standard`, which can adopt a development checkout's data.
 
-Transcript replacement, search, date ranges, and meeting references live in Core so they are
-covered by tests, which can reach neither the app nor the CLI target. The policy that a transcript
+`CommandService` admits up to eight connections and uses dispatch threads for blocking socket I/O.
+Shutdown interrupts blocked peers and cancels outstanding handlers. Reads (including both status
+commands) do not wait for the app's single CLI mutation permit. The permit spans suspension
+points. Recording stop, import and transcribe can optionally wait in the client, polling the
+saved ID via separate show requests until the deadline. A timeout never cancels a job.
+Each transcription run owns its follow-on work and cancellation state. The app records an
+accepted cancellation separately from the job's eventual stopped stage. Import and the picker
+share local probing, copying and optional queuing. Confirmed deletion uses the app's archive
+transaction. Settings reads select explicit fields from a non-persisting migration.
+
+The server checks action references again inside the store mutation. A no-op checkbox request
+preserves the document timestamp. Media inspection reads the original paths without creating
+links. WAV export uses the split writer's bounded frame copy, stages outside the library and
+publishes with an exclusive rename. Preference writes use an explicit key enum, apply a single
+validated change to current settings and verify the revision and persisted value before returning.
+A consented `summarize` captures a copy of the current provider settings with optional per-request
+model and effort overrides. The queue uses that snapshot without changing app preferences.
+For extended filters and summary overrides, the client checks the running app's command
+catalog before sending the request. This protects against older servers ignoring an unknown
+option. The check shares the caller's timeout and sends only a help topic.
+
+The CLI target alone links the [official Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk/tree/1.0.0)
+for stdio framing, negotiation and lifecycle. Its macOS 15 minimum matches the app, it builds
+into the bundled helper with Swift 6.2.3+, and packaging collects the dependency licenses.
+`MeetingMCP` validates a fixed schema per tool, builds typed read requests directly and uses
+the same online/offline dispatch as the shell CLI. It has no generic command tool. Speaker
+results and segment results use output allowlists. An input message is limited to 128 KiB and
+a single tool's serialized result to 2 MiB.
+
+A meeting cursor is an opaque boundary on descending creation timestamp and ID. Total counts
+precede that boundary. Update filtering compares inclusive instants independently of creation
+dates. Transcript continuation counts filtered segments and budgets whole texts before rendering.
+JSON field selection happens only on the client, after the socket reply. The client replaces the
+rendered message for projected successes. Error envelopes may include a recovery hint.
+Stats read metadata without a meeting cap. Speaker time unions intervals per meeting and profile,
+using a meeting-local identity when no profile is linked.
+
+Single-meeting reads use the library metadata to resolve references before loading one document.
+Pre-index read-only stores fall back to the full documents. The CLI adds summary staleness only
+when encoding detail. Transcript windows select whole overlapping segments on saved playback
+time. Action references combine a digest of the meeting ID and ordered summary (excluding
+checkbox state) with the item position. Manual titles and saved links use the same validated
+edits as the UI, with validation repeated inside the store update after asynchronous work.
+
+Core tests cover transcript replacement, search, date ranges and meeting references.
+The app-model harness exercises the running command server. The skill checks invoke the
+CLI on a synthetic library and test its streams and MCP transport. The policy that a transcript
 correction invalidates the summary drawn from it is `TranscriptEdit.finish`, called by both the
 window's segment editor and the CLI, so the two cannot diverge. `summarize`, `name`, `process`,
 and `tag auto` require `--allow-remote`. The window treats the provider chosen in Settings as consent,
@@ -573,3 +624,9 @@ read/bulk operations retain their contracts and can transiently load multiple me
 they do not populate the UI's detail cache. The index remains in the same private database
 and adds disk space, not a resident full-library text cache. See
 [measurements and verification](LIBRARY-PERFORMANCE.md).
+
+## Transcript-ready design review
+
+The [transcript-ready proposal](TRANSCRIPT-READY.md) documents the successful commit boundary,
+minimal event and review requirements for a future UI-only opt-in. Only the synthetic model
+check supplies an event receiver. No execution surface exists in the app or command protocol.

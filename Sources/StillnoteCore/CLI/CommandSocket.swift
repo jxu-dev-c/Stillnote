@@ -7,6 +7,8 @@ import Foundation
 /// address, and only this macOS user can reach it. The app is the single writer to the store,
 /// so every change the CLI makes arrives through here and the open window updates with it.
 public enum CommandSocket {
+    public static let maximumLineBytes = 8 * 1024 * 1024
+    static let oversized = "The command or reply exceeds 8 MiB. Narrow the selection or request a smaller page."
     /// `sockaddr_un.sun_path` is a fixed 104-byte field on Darwin. A long `STILLNOTE_DATA_DIR`
     /// can overflow it, and silently truncating would point at a different path.
     public static let maximumPathLength = 103
@@ -40,6 +42,7 @@ public enum CommandSocket {
     }
 
     static func setTimeout(_ descriptor: Int32, _ seconds: Double) {
+        let seconds = max(0.000001, seconds)
         var value = timeval(
             tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000)
         )
@@ -89,28 +92,45 @@ public final class CommandConnection: @unchecked Sendable {
         }
     }
 
+    /// Interrupt blocking I/O without relinquishing ownership of the file descriptor.
+    func interrupt() {
+        if descriptor >= 0 { Darwin.shutdown(descriptor, SHUT_RDWR) }
+    }
+
     /// Reads up to the next newline. Returns nil when the peer closed without sending one.
-    public func readLine(limit: Int = 8 * 1024 * 1024) throws -> String? {
+    public func readLine(limit: Int = CommandSocket.maximumLineBytes) throws -> String? {
         while true {
             if let newline = buffer.firstIndex(of: 0x0A) {
                 let line = buffer[buffer.startIndex..<newline]
+                guard line.count <= limit else { throw CLIError.failed(CommandSocket.oversized) }
                 buffer.removeSubrange(buffer.startIndex...newline)
                 return String(decoding: line, as: UTF8.self)
             }
-            guard buffer.count <= limit else { throw CLIError.failed("The command was too large to read.") }
+            guard buffer.count <= limit else { throw CLIError.failed(CommandSocket.oversized) }
             var chunk = [UInt8](repeating: 0, count: 64 * 1024)
             let read = Darwin.read(descriptor, &chunk, chunk.count)
             if read > 0 {
                 buffer.append(contentsOf: chunk[0..<read])
                 continue
             }
-            if read == 0 { return buffer.isEmpty ? nil : String(decoding: buffer, as: UTF8.self) }
+            if read == 0 {
+                guard buffer.isEmpty else { throw CLIError.failed("Incomplete command or reply.") }
+                return nil
+            }
             if errno == EINTR { continue }
             if errno == EAGAIN || errno == EWOULDBLOCK {
                 throw CLIError.failed("Stillnote did not answer in time.")
             }
             throw CLIError.failed("The command connection failed: \(String(cString: strerror(errno))).")
         }
+    }
+
+    public func write(response: CLIResponse) throws {
+        var encoded = try JSONEncoder().encode(response)
+        if encoded.count > CommandSocket.maximumLineBytes {
+            encoded = try JSONEncoder().encode(CLIResponse(code: .failed, message: CommandSocket.oversized))
+        }
+        try write(line: String(decoding: encoded, as: UTF8.self))
     }
 
     public func write(line: String) throws {
@@ -134,6 +154,7 @@ public final class CommandConnection: @unchecked Sendable {
 /// already served and leaves it alone rather than stealing the name.
 public final class CommandListener: @unchecked Sendable {
     public let path: String
+    private let lock = NSLock()
     private var descriptor: Int32 = -1
 
     public init(path: String) throws {
@@ -171,17 +192,20 @@ public final class CommandListener: @unchecked Sendable {
 
     /// Blocks until a client connects. Returns nil once the listener is closed.
     public func accept(timeout: Double = 30) -> CommandConnection? {
-        while descriptor >= 0 {
-            let accepted = Darwin.accept(descriptor, nil, nil)
+        while true {
+            let socket = lock.withLock { descriptor }
+            guard socket >= 0 else { return nil }
+            let accepted = Darwin.accept(socket, nil, nil)
             if accepted >= 0 { return CommandConnection(descriptor: accepted, timeout: timeout) }
             if errno == EINTR || errno == ECONNABORTED { continue }
             return nil
         }
-        return nil
     }
 
     public func close() {
-        if descriptor >= 0 {
+        lock.withLock {
+            guard descriptor >= 0 else { return }
+            Darwin.shutdown(descriptor, SHUT_RDWR)
             Darwin.close(descriptor)
             descriptor = -1
             try? FileManager.default.removeItem(atPath: path)
@@ -213,6 +237,7 @@ public enum CommandClient {
         defer { connection.close() }
         let encoder = JSONEncoder()
         let encoded = String(decoding: try encoder.encode(request), as: UTF8.self)
+        guard encoded.utf8.count <= CommandSocket.maximumLineBytes else { throw CLIError.failed(CommandSocket.oversized) }
         try connection.write(line: encoded)
         guard let reply = try connection.readLine() else {
             throw CLIError.failed("Stillnote closed the connection without replying.")

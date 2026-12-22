@@ -10,25 +10,35 @@ import StillnoteCore
 @main
 struct StillnoteCLI {
     static func main() async {
-        let argv = Array(CommandLine.arguments.dropFirst())
+        var argv = Array(CommandLine.arguments.dropFirst())
         if argv.first == "--version" || argv.first == "-v" {
             print(version())
             exit(0)
         }
-        if argv.isEmpty || argv.first == "--help" || argv.first == "-h" {
+        if argv.isEmpty {
             print(CommandCatalog.help())
-            exit(argv.isEmpty ? 2 : 0)
+            exit(2)
+        }
+        if argv.first == "--help" || argv.first == "-h" {
+            argv = ["help", "--help"] + argv.dropFirst()
         }
 
-        var wantsJSON = false
         do {
             let invocation = try CommandCatalog.parse(argv, standardInput: readStandardInput())
-            wantsJSON = invocation.wantsJSON
-            let response = await run(invocation)
+            if invocation.spec.path == ["mcp"] {
+                do { try await MeetingMCP.serve(timeout: invocation.timeout) }
+                catch {
+                    FileHandle.standardError.write(Data("Stillnote MCP transport closed with an error.\n".utf8))
+                    exit(1)
+                }
+                return
+            }
+            var response = await run(invocation).advising(invocation.request)
+            if let projection = invocation.projection { response = try projection.apply(to: response) }
             emit(response, json: invocation.wantsJSON)
             exit(exitCode(response.code))
         } catch {
-            emit(CLIResponse.failure(error), json: wantsJSON)
+            emit(CLIResponse.failure(error), json: CommandCatalog.requestsJSON(argv))
             exit(exitCode((error as? CLIError)?.code ?? .failed))
         }
     }
@@ -36,14 +46,52 @@ struct StillnoteCLI {
     static func run(_ invocation: CLIInvocation) async -> CLIResponse {
         if invocation.spec.path == ["help"] { return CommandRunner.help(invocation.request) }
         let paths = Paths.resolve()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(invocation.timeout))
         do {
-            return try CommandClient.send(
-                invocation.request, to: paths.commandSocketURL.path, timeout: invocation.timeout
+            var timeout = invocation.timeout
+            if needsOptionCheck(invocation.request) {
+                // An already-running app can predate an updated helper. Older servers
+                // ignore unknown flags, even those limiting data or selecting a model.
+                let help = CLIRequest(command: ["help"], positionals: [invocation.spec.name])
+                let reply = try CommandClient.send(help, to: paths.commandSocketURL.path, timeout: timeout)
+                guard reply.isSuccess else { return reply }
+                guard let catalog = try? reply.payload?.decoded(HelpPayload.self),
+                      let spec = catalog.commands.first(where: { $0.path == invocation.spec.path }),
+                      invocation.request.flags.isSubset(of: spec.booleanOptions),
+                      invocation.request.values.keys.allSatisfy(spec.valueOptions.contains) else {
+                    return CLIError.unavailable(
+                        "The running app does not support these options. Reopen Stillnote with the matching version."
+                    ).response
+                }
+                timeout = ContinuousClock.now.duration(to: deadline) / .seconds(1)
+                guard timeout > 0 else { return CLIError.failed("Timed out checking the running app's options.").response }
+            }
+            let response = try CommandClient.send(
+                invocation.request, to: paths.commandSocketURL.path, timeout: timeout
             )
+            guard invocation.waitForTranscription else { return response }
+            return await TranscriptionWait.finish(response, until: deadline) { request, remaining in
+                try CommandClient.send(request, to: paths.commandSocketURL.path, timeout: remaining)
+            }
         } catch let error as CLIError where error.code == .unavailable {
             return await offline(invocation, paths: paths, reason: error.message)
         } catch {
             return CLIResponse.failure(error)
+        }
+    }
+
+    /// New commands already fail on older apps. Only extensions to existing commands
+    /// can be mistaken for a different request. Client-only options have been removed.
+    static func needsOptionCheck(_ request: CLIRequest) -> Bool {
+        switch request.command {
+        case ["list"], ["search"]:
+            return request.has("all") || request.value("cursor") != nil || request.value("updated-since") != nil
+        case ["show"]:
+            return request.has("paths") || request.values.keys.contains { $0 != "speaker" }
+        case ["summarize"]:
+            return !request.values.isEmpty
+        default:
+            return false
         }
     }
 
@@ -59,11 +107,6 @@ struct StillnoteCLI {
         }
         do {
             let store = try Store(paths: paths, readOnly: true)
-            if invocation.spec.path == ["status"] {
-                return try CommandRunner.offlineStatus(
-                    paths: paths, meetings: try await store.list().count
-                )
-            }
             guard let response = try await CommandRunner.read(invocation.request, store: store) else {
                 return CLIResponse(
                     code: .requiresApp,
@@ -73,7 +116,7 @@ struct StillnoteCLI {
             return response
         } catch let error as StoreError {
             // No library at all is a different problem from a closed app, and says so.
-            if invocation.spec.path == ["status"] {
+            if invocation.spec.path == ["status"], !FileManager.default.fileExists(atPath: paths.databaseURL.path) {
                 return (try? CommandRunner.offlineStatus(paths: paths, meetings: nil))
                     ?? CLIResponse.failure(error)
             }
@@ -91,7 +134,8 @@ struct StillnoteCLI {
         } else if response.isSuccess {
             print(response.message)
         } else {
-            FileHandle.standardError.write(Data((response.message + "\n").utf8))
+            let guidance = response.hint.map { "\nHint: \($0)" } ?? ""
+            FileHandle.standardError.write(Data((response.message + guidance + "\n").utf8))
         }
     }
 
@@ -103,7 +147,8 @@ struct StillnoteCLI {
             "\"ok\": \(response.isSuccess)",
             "\"message\": \(quoted(response.message))",
         ]
-        if let payload = response.payload {
+        if let hint = response.hint { fields.append("\"hint\": \(quoted(hint))") }
+        if response.isSuccess, let payload = response.payload {
             // The payload arrives already pretty-printed; re-indent it so the whole object reads
             // as one document rather than two nested ones.
             let indented = payload.text.split(separator: "\n", omittingEmptySubsequences: false)

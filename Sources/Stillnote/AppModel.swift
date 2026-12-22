@@ -78,13 +78,30 @@ final class AppModel {
     let agentJobs = AgentJobLimiter()
     private let commands = CommandServer()
     @ObservationIgnored let meetingReminder = MeetingReminder()
-    private var transcriptions: [String: Task<Void, Never>] = [:]
+    /// An internal, nonblocking seam for the transcript-ready design review. The shipped
+    /// app supplies no receiver. There is no executable or user configuration here.
+    struct TranscriptReady: Encodable, Sendable {
+        let version = 1
+        let event = "transcript_ready"
+        let meetingID: String
+        let runID: UUID
+        enum CodingKeys: String, CodingKey {
+            case version, event
+            case meetingID = "meeting_id"
+            case runID = "run_id"
+        }
+    }
+    private let transcriptReady: AsyncStream<TranscriptReady>.Continuation?
+
+    @MainActor private final class TranscriptionRun {
+        let id = UUID()
+        var task: Task<Void, Never>?
+        var cancellationRequested = false
+        var finishing = false
+    }
+    private var transcriptions: [String: TranscriptionRun] = [:]
     private var startingTranscriptions: Set<String> = []
     private var startingSummaries: Set<String> = []
-    /// Meetings to summarize as soon as their queued transcription saves a transcript.
-    @ObservationIgnored private var summarizeAfterTranscription: Set<String> = []
-    /// Meetings to name once that summary is saved, with the ` partN` suffix a split part keeps.
-    @ObservationIgnored private var nameAfterSummary: [String: String] = [:]
     private var installTask: Task<Void, Never>?
     private var installProgress = 0.0
     private var installDetail: String?
@@ -98,7 +115,9 @@ final class AppModel {
         let recorder: RecordingCoordinator
     }
 
-    init() {}
+    init(transcriptReady: AsyncStream<TranscriptReady>.Continuation? = nil) {
+        self.transcriptReady = transcriptReady
+    }
 
     // MARK: - First run
 
@@ -330,9 +349,7 @@ final class AppModel {
     func edit(_ id: String, _ mutate: @escaping (inout Meeting) -> Void) async -> Meeting? {
         guard !splittingMeetings.contains(id) else { return nil }
         do {
-            let updated = try await store.update(id, mutate)
-            await apply(updated)
-            return updated
+            return try await editChecked(id, mutate)
         } catch StoreError.notFound where removedMeetingIDs.contains(id) {
             // Deleted while a job was working on it; its result is dropped, not reported.
             return nil
@@ -340,6 +357,36 @@ final class AppModel {
             report(error)
             return nil
         }
+    }
+
+    /// Validate against the current document on the store actor. A rejected edit neither
+    /// advances updated_at nor sends a success response to the client.
+    @discardableResult
+    func editChecked(_ id: String, skipUnchanged: Bool = false, _ mutate: @escaping (inout Meeting) throws -> Void) async throws -> Meeting {
+        guard !splittingMeetings.contains(id) else { throw CLIError.busy("Wait for recording splitting to finish.") }
+        let updated = try await store.update(id, skipUnchanged: skipUnchanged, mutate)
+        await apply(updated)
+        return updated
+    }
+
+    @discardableResult
+    func renameMeeting(_ id: String, title: String) async throws -> Meeting {
+        try await editChecked(id) { try $0.setManualTitle(title) }
+    }
+
+    @discardableResult
+    func saveLink(_ meeting: Meeting, address: String, title: String, replacing original: ContextLink? = nil,
+                  lookup: (String) async -> String = LinkMetadata.pageTitle) async throws -> Meeting {
+        var link = try meeting.validatedLink(address, title: title, replacing: original)
+        if link.title.isEmpty {
+            link.title = String(await lookup(link.url).prefix(Validation.maxLinkTitleLength))
+        }
+        return try await editChecked(meeting.id) { try $0.saveLink(link, replacing: original) }
+    }
+
+    @discardableResult
+    func removeLink(_ id: String, address: String) async throws -> Meeting {
+        try await editChecked(id) { try $0.removeLink(address) }
     }
 
     /// Transcript and speaker corrections invalidate the summary they were drawn from. The
@@ -369,16 +416,20 @@ final class AppModel {
     func deletionBlocker(_ id: String) -> String? {
         if splittingMeetings.contains(id) { return "Wait for recording splitting to finish." }
         if autoTaggingMeetings.contains(id) { return "Wait for speaker auto-tagging to finish." }
-        if libraryItem(id)?.status.isBusy ?? true { return "This meeting is processing. Wait for it to finish." }
+        if startingTranscriptions.contains(id) || startingSummaries.contains(id)
+            || transcriptions[id] != nil || libraryItem(id)?.status.isBusy != false {
+            return "This meeting is processing. Wait for it to finish."
+        }
         return nil
     }
 
-    func delete(_ id: String) async {
+    @discardableResult
+    func delete(_ id: String) async -> Bool {
         // Callers hide the row while this runs, so a refusal must be explained, never silent:
         // a silent one makes the meeting vanish and then reappear.
         if let blocker = deletionBlocker(id) {
             alertMessage = blocker
-            return
+            return false
         }
         do {
             try await store.moveToRecentlyDeleted(id)
@@ -387,8 +438,10 @@ final class AppModel {
             if selectedMeeting?.id == id { selectedMeeting = nil }
             meetingSearchRevision += 1
             recentlyDeleted = try await store.recentlyDeleted()
+            return true
         } catch {
             report(error)
+            return false
         }
     }
 
@@ -473,33 +526,13 @@ final class AppModel {
 
     // MARK: - Import
 
-    func importRecording(from url: URL, title: String, language: String, speakerCount: Int?) async -> Meeting? {
-        do {
-            let language = try Validation.language(language)
-            let speakerCount = try Validation.speakerCount(speakerCount)
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
-            guard size > 0 else { throw ValidationError("The audio file is empty.") }
-            guard size <= Validation.maxAudioBytes else {
-                throw ValidationError("Audio files must be smaller than 2 GB.")
-            }
-            let duration = try await AudioDecoder.probeDuration(url)
-            let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-            let meeting = try Meeting.imported(
-                id: id, from: url, title: title, language: language,
-                speakerCount: speakerCount, duration: duration
-            )
-            let destination = paths.audioURL(id)
-            try FileManager.default.copyItem(at: url, to: destination)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: destination.path
-            )
-            _ = try await store.insert(meeting)
-            await apply(meeting)
-            return meeting
-        } catch {
-            report(error)
-            return nil
-        }
+    func importRecording(from url: URL, title: String, language: String, speakerCount: Int?) async throws
+        -> (meeting: Meeting, transcribing: Bool) {
+        let meeting = try await RecordingImport.save(from: url, title: title, language: language,
+                                                     speakerCount: speakerCount, store: store)
+        await apply(meeting)
+        let queued = speech.ready ? await transcribe(meeting.id) : nil
+        return (meeting, queued != nil)
     }
 
     // MARK: - Recording
@@ -561,13 +594,7 @@ final class AppModel {
     /// starts, fails, finds no speech, or is stopped drops the summary and the title with it,
     /// and a failed summary drops the title.
     func transcribeThenSummarize(_ id: String, thenNameWithSuffix suffix: String?) async {
-        summarizeAfterTranscription.insert(id)
-        nameAfterSummary[id] = suffix
-        await transcribe(id)
-        if transcriptions[id] == nil {
-            summarizeAfterTranscription.remove(id)
-            nameAfterSummary[id] = nil
-        }
+        await transcribe(id, thenSummarize: true, thenName: suffix)
     }
 
     /// Whether the recording in progress can be deleted or discarded now: not while it is
@@ -653,79 +680,86 @@ final class AppModel {
 
     var isTranscribing: Bool { !startingTranscriptions.isEmpty || !transcriptions.isEmpty }
 
-    func transcribe(_ id: String, language: String? = nil, speakerCount: Int?? = nil) async {
-        guard !splittingMeetings.contains(id) else { return }
-        guard !startingTranscriptions.contains(id), !startingSummaries.contains(id), transcriptions[id] == nil else { return }
+    @discardableResult
+    func transcribe(_ id: String, language: String? = nil, speakerCount: Int?? = nil,
+                    thenSummarize: Bool = false, thenName: String? = nil) async -> Meeting? {
+        guard !splittingMeetings.contains(id) else { return nil }
+        guard !startingTranscriptions.contains(id), !startingSummaries.contains(id), transcriptions[id] == nil else { return nil }
         startingTranscriptions.insert(id)
         defer { startingTranscriptions.remove(id) }
-        guard let meeting = try? await store.get(id) else { return }
+        guard let meeting = try? await store.get(id) else { return nil }
         guard !splittingMeetings.contains(id), !meeting.status.isBusy else {
             alertMessage = "This meeting is processing. Wait for it to finish."
-            return
+            return nil
         }
         guard !installing else {
             alertMessage = "Wait for model setup to finish."
-            return
+            return nil
         }
         guard speech.ready else {
             alertMessage = speech.detail
-            return
+            return nil
         }
         let language = language ?? (meeting.language.isEmpty ? settings.transcription.language : meeting.language)
         let count = speakerCount ?? meeting.speakerCount
         let hotWords = settings.transcription.hotWords
         let mode = settings.transcription.mode
         let cleanup = settings.cleanup
-        guard let queued = await edit(id, { meeting in
+        let service = TranscriptionService(modelDirectory: paths.modelDirectory)
+        let audioURL = MediaFile.audioURL(for: meeting, paths: paths)
+        let model = settings.transcription.model
+        return await enqueueTranscription(id, speakerCount: count, thenSummarize: thenSummarize, thenName: thenName) { progress in
+            try await service.transcribe(
+                audioURL: audioURL, model: model, language: language, speakerCount: count,
+                hotWords: hotWords, mode: mode, cleanup: cleanup, progress: progress
+            )
+        }
+    }
+
+    typealias TranscriptionOperation = @Sendable (@escaping @Sendable (Double, String) -> Void) async throws -> TranscriptionResult
+
+    /// Capture follow-on work with this exact run. A rejected or cancelled request cannot
+    /// leave a summary or title pending for the next transcription of the same meeting.
+    @discardableResult
+    func enqueueTranscription(_ id: String, speakerCount: Int?, thenSummarize: Bool, thenName: String?,
+                              operation: @escaping TranscriptionOperation) async -> Meeting? {
+        guard transcriptions[id] == nil, let queued = await edit(id, { meeting in
             meeting.status = .transcribing
             meeting.progress = 0
             meeting.stage = "Queued for local transcription"
             meeting.error = nil
-            meeting.speakerCount = count
-        }) else { return }
-        _ = queued
-
-        let service = TranscriptionService(modelDirectory: paths.modelDirectory)
-        let audioURL = MediaFile.audioURL(for: meeting, paths: paths)
-        let model = settings.transcription.model
+            meeting.speakerCount = speakerCount
+        }) else { return nil }
+        let run = TranscriptionRun()
+        transcriptions[id] = run
         let task = await queue.enqueue { [weak self] in
-            await self?.runTranscription(
-                id: id, service: service, audioURL: audioURL, model: model,
-                language: language, speakerCount: count, hotWords: hotWords, mode: mode,
-                cleanup: cleanup
-            )
+            await self?.runTranscription(id: id, run: run, thenSummarize: thenSummarize, thenName: thenName,
+                                         operation: operation)
         }
-        transcriptions[id] = task
+        run.task = task
+        if run.cancellationRequested { task.cancel() }
+        return queued
     }
 
-    private func runTranscription(
-        id: String, service: TranscriptionService, audioURL: URL, model: String,
-        language: String, speakerCount: Int?, hotWords: [String], mode: TranscriptionMode,
-        cleanup: AudioCleanupSettings
-    ) async {
+    private func runTranscription(id: String, run: TranscriptionRun, thenSummarize: Bool, thenName: String?,
+                                  operation: TranscriptionOperation) async {
         defer { transcriptions[id] = nil }
-        // Taken before anything can return, so a stopped or failed run never leaves it pending
-        // for a later, manual transcription.
-        let thenSummarize = summarizeAfterTranscription.remove(id) != nil
-        let thenName = nameAfterSummary.removeValue(forKey: id)
-        if Task.isCancelled {
+        if Task.isCancelled || run.cancellationRequested {
             await markTranscriptionStopped(id)
             return
         }
         do {
-            let result = try await service.transcribe(
-                audioURL: audioURL, model: model, language: language, speakerCount: speakerCount, hotWords: hotWords, mode: mode,
-                cleanup: cleanup
-            ) { [weak self] progress, stage in
+            let result = try await operation { [weak self] progress, stage in
                 Task { @MainActor in
-                    guard let self, self.transcriptions[id] != nil else { return }
+                    guard let self, self.transcriptions[id] === run, !run.finishing, !run.cancellationRequested else { return }
                     await self.edit(id) {
                         $0.progress = max(0, min(100, progress))
                         $0.stage = stage
                     }
                 }
             }
-            if Task.isCancelled {
+            run.finishing = true
+            if Task.isCancelled || run.cancellationRequested {
                 await markTranscriptionStopped(id)
                 return
             }
@@ -741,7 +775,7 @@ final class AppModel {
                 }
                 return
             }
-            await edit(id) {
+            guard await edit(id, {
                 $0.duration = result.duration
                 $0.language = result.language
                 $0.speakerProfiles = [:]
@@ -753,14 +787,18 @@ final class AppModel {
                 $0.stage = "Transcript ready"
                 $0.summary = nil
                 $0.error = nil
-            }
+            }) != nil else { throw ValidationError("The transcript could not be saved.") }
+            // Only the successful transcript commit produces an event. Never derive it from
+            // status, queue idleness, progress, recovery, or a follow-on summary.
+            transcriptReady?.yield(TranscriptReady(meetingID: id, runID: run.id))
             afterTranscription(id, summarize: thenSummarize, nameWithSuffix: thenName)
         } catch is CancellationError {
             await markTranscriptionStopped(id)
         } catch SpeechError.cancelled {
             await markTranscriptionStopped(id)
         } catch {
-            if Task.isCancelled {
+            run.finishing = true
+            if Task.isCancelled || run.cancellationRequested {
                 await markTranscriptionStopped(id)
                 return
             }
@@ -785,6 +823,7 @@ final class AppModel {
 
     /// Stopping preserves the recording, notes, previous transcript, and summary.
     private func markTranscriptionStopped(_ id: String) async {
+        transcriptions[id]?.finishing = true
         await edit(id) { meeting in
             meeting.status = meeting.summary != nil
                 ? .complete : (meeting.segments.isEmpty ? .ready : .transcribed)
@@ -794,22 +833,28 @@ final class AppModel {
         }
     }
 
-    func cancelTranscription(_ id: String) async {
-        guard let task = transcriptions[id] else { return }
-        await edit(id) { $0.stage = "Stopping transcription…" }
-        task.cancel()
+    @discardableResult
+    func cancelTranscription(_ id: String) async -> Bool {
+        guard let run = transcriptions[id], !run.finishing else { return false }
+        if run.cancellationRequested { return true }
+        run.cancellationRequested = true
+        run.task?.cancel()
+        await edit(id) { if $0.status == .transcribing { $0.stage = "Stopping transcription…" } }
+        return true
     }
 
     // MARK: - Summary
 
     /// With `thenNameWithSuffix`, a saved summary is followed by automatic naming (see
     /// `suggestTitle`); a summary that never starts or fails leaves the title alone.
-    func summarize(_ id: String, allowRemote: Bool, thenNameWithSuffix suffix: String? = nil) async {
+    @discardableResult
+    func summarize(_ id: String, allowRemote: Bool, thenNameWithSuffix suffix: String? = nil,
+                   requestSettings: SummarySettings? = nil) async -> Meeting? {
         guard !splittingMeetings.contains(id), !startingSummaries.contains(id),
-              !startingTranscriptions.contains(id) else { return }
+              !startingTranscriptions.contains(id) else { return nil }
         startingSummaries.insert(id)
         defer { startingSummaries.remove(id) }
-        guard let saved = try? await store.get(id) else { return }
+        guard let saved = try? await store.get(id) else { return nil }
         // Notes autosave shortly after typing stops. A summary started sooner, or after a failed
         // save, must not quietly use older notes.
         let notesSaved = await NotesDraft.flush(meetingID: id, savedText: saved.notes) { pending in
@@ -818,25 +863,25 @@ final class AppModel {
         guard notesSaved else {
             alertMessage = "Your latest notes couldn't be saved, so the summary would miss them. "
                 + "Save them on the Context tab, then retry."
-            return
+            return nil
         }
-        guard let meeting = try? await store.get(id), !splittingMeetings.contains(id) else { return }
+        guard let meeting = try? await store.get(id), !splittingMeetings.contains(id) else { return nil }
         guard !meeting.status.isBusy else {
             alertMessage = "This meeting is processing. Wait for it to finish."
-            return
+            return nil
         }
         guard !meeting.segments.isEmpty else {
             alertMessage = "Create a transcript before generating a summary."
-            return
+            return nil
         }
         let videoPath = meeting.hasVideo ? paths.videoURL(id) : nil
-        guard await edit(id, {
+        guard let queued = await edit(id, {
             $0.status = .summarizing
             $0.progress = 0
             $0.stage = "Queued for summary"
             $0.error = nil
-        }) != nil else { return }
-        let settings = settings.summary
+        }) else { return nil }
+        let settings = requestSettings ?? settings.summary
         let snapshot = meeting
         let resolvedVideoPath = videoPath
         // Agent jobs don't touch the GPU, so they take an agent slot instead of waiting behind
@@ -851,6 +896,7 @@ final class AppModel {
                 )
             }
         }
+        return queued
     }
 
     private func runSummary(
@@ -935,11 +981,9 @@ final class AppModel {
         }
         // The meeting may have been deleted while the provider was working.
         guard self.libraryItem(id) != nil else { return nil }
-        guard let named = await edit(id, { $0.applySuggestedTitle(title, suffix: suffix) }) else {
-            guard libraryItem(id) != nil else { return nil }
-            throw ValidationError("The new title could not be saved.")
-        }
-        return named
+        do {
+            return try await editChecked(id) { try $0.finishNaming(title, suffix: suffix, startedWith: meeting) }
+        } catch StoreError.notFound { return nil }
     }
 
     // MARK: - Settings and models
@@ -971,6 +1015,26 @@ final class AppModel {
             if settingsRevision == revision { report(error) }
             return false
         }
+    }
+
+    /// Publish the delta immediately like a UI edit, so subsequent edits include it. The
+    /// ordinary save path treats a superseded revision as success for a UI caller. A command
+    /// must additionally verify its own revision and read back the exact normalized value.
+    func setPreference(_ key: CommandSettings.Writable, value: String) async throws -> CLIResponse {
+        let previous = settings
+        let updated = try key.applying(value, to: previous)
+        settings = updated
+        settingsRevision += 1
+        let revision = settingsRevision
+        guard await saveSettings(updated, revision: revision, previousModel: previous.transcription.model) else {
+            if revision == settingsRevision { settings = previous }
+            throw CLIError.failed("The preference could not be saved.")
+        }
+        let persisted = try await store.settings()
+        guard revision == settingsRevision else {
+            throw CLIError.busy("Another settings edit superseded this save. Check the current value in Settings.")
+        }
+        return try key.confirmation(expected: updated, current: settings, persisted: persisted)
     }
 
     /// Shows a settings change at once, then saves it. A failed save puts the earlier value back.
@@ -1043,7 +1107,10 @@ final class AppModel {
         retentionTask?.cancel()
         retentionTask = nil
         commands.stop()
-        for task in transcriptions.values { task.cancel() }
+        for run in transcriptions.values {
+            run.cancellationRequested = true
+            run.task?.cancel()
+        }
         cancelVoiceJob()
         await workspace?.recorder.shutdown()
     }

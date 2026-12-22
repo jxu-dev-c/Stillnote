@@ -57,6 +57,8 @@ public struct CLIInvocation: Sendable {
     public var spec: CommandSpec
     public var request: CLIRequest
     public var wantsJSON: Bool
+    public var projection: FieldProjection?
+    public var waitForTranscription = false
     public var timeout: Double
 
     public init(spec: CommandSpec, request: CLIRequest, wantsJSON: Bool, timeout: Double) {
@@ -79,6 +81,7 @@ public enum CommandCatalog {
             summary: "List every command, or describe one.",
             positionals: ["command?"]
         ),
+        CommandSpec(path: ["mcp"], summary: "Serve six read-only meeting tools over standard input and output."),
         CommandSpec(
             path: ["status"],
             summary: "Report whether the app is running, and what it is doing."
@@ -86,31 +89,80 @@ public enum CommandCatalog {
         CommandSpec(
             path: ["list"],
             summary: "List meetings, newest first.",
-            valueOptions: ["limit", "since", "until", "status", "speaker", "tag"]
+            valueOptions: ["limit", "cursor", "since", "until", "updated-since", "status", "speaker", "tag", "fields"],
+            booleanOptions: ["all"]
         ),
         CommandSpec(
             path: ["show"],
             summary: "Show one meeting: its summary, notes, speakers, and optionally its transcript.",
             positionals: ["meeting"],
-            valueOptions: ["speaker"],
-            booleanOptions: ["segments"]
+            valueOptions: ["speaker", "from", "to", "max-chars", "offset", "fields"],
+            booleanOptions: ["segments", "paths"]
         ),
         CommandSpec(
             path: ["search"],
             summary: "Search titles, transcripts, summaries, and notes.",
             positionals: ["query"],
-            valueOptions: ["in", "speaker", "since", "until", "limit", "context"]
+            valueOptions: ["in", "speaker", "since", "until", "updated-since", "limit", "cursor", "context"],
+            booleanOptions: ["all"]
         ),
         CommandSpec(
             path: ["export"],
-            summary: "Export one meeting as md, txt, srt, or json.",
+            summary: "Export a document, or a WAV excerpt with --audio --from --to --out.",
             positionals: ["meeting"],
-            valueOptions: ["format", "out"]
+            valueOptions: ["format", "out", "from", "to"], booleanOptions: ["audio"]
+        ),
+        CommandSpec(path: ["settings", "show"], summary: CommandSettings.help, valueOptions: ["section"]),
+        CommandSpec(
+            path: ["settings", "set"],
+            summary: "Change one local preference. Keys: " + CommandSettings.Writable.allCases.map(\.rawValue).joined(separator: ", "),
+            positionals: ["key", "value"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["stats"],
+            summary: "Total saved meeting time by local creation date, optionally grouped by day, week or month.",
+            valueOptions: ["since", "until", "speaker", "by"]
+        ),
+        CommandSpec(
+            path: ["speaker", "talk-time"],
+            summary: "Measure attributed speech in one meeting or across a date range.",
+            positionals: ["meeting?"], valueOptions: ["since", "until"]
+        ),
+        CommandSpec(
+            path: ["actions", "list"],
+            summary: "List saved action items, including checked items, by meeting creation date.",
+            valueOptions: ["meeting", "owner", "since", "until", "limit"],
+            booleanOptions: ["all"]
+        ),
+        CommandSpec(
+            path: ["actions", "set-status"],
+            summary: "Set one existing summary checkbox to done or open using an item reference.",
+            positionals: ["meeting", "item-ref", "status"], requiresApp: true
         ),
         CommandSpec(
             path: ["summary", "show"],
             summary: "Show one meeting's summary.",
             positionals: ["meeting"]
+        ),
+        CommandSpec(
+            path: ["meeting", "rename"],
+            summary: "Set a saved meeting's title without a provider.",
+            positionals: ["meeting"], valueOptions: ["title"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["meeting", "delete"],
+            summary: "Move one saved meeting to Recently Deleted for five days. Requires --yes.",
+            positionals: ["meeting"], booleanOptions: ["yes"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["link", "add"],
+            summary: "Attach an HTTP(S) link. A blank title requests the page title.",
+            positionals: ["meeting", "url"], valueOptions: ["title"], requiresApp: true
+        ),
+        CommandSpec(
+            path: ["link", "remove"],
+            summary: "Remove a saved context link.",
+            positionals: ["meeting", "url"], requiresApp: true
         ),
         CommandSpec(
             path: ["summary", "set"],
@@ -249,16 +301,28 @@ public enum CommandCatalog {
             timeout: 3600
         ),
         CommandSpec(
+            path: ["import"],
+            summary: "Copy a local audio or movie file and queue transcription if available.",
+            positionals: ["file"], valueOptions: ["title", "language", "speakers"],
+            booleanOptions: ["wait"], requiresApp: true, timeout: 900
+        ),
+        CommandSpec(
             path: ["transcribe"],
             summary: "Queue local transcription for one meeting.",
             positionals: ["meeting"],
-            valueOptions: ["language", "speakers"],
+            valueOptions: ["language", "speakers"], booleanOptions: ["wait"],
             requiresApp: true
         ),
         CommandSpec(
+            path: ["transcribe", "cancel"],
+            summary: "Request cancellation of this meeting's queued or running transcription.",
+            positionals: ["meeting"], requiresApp: true
+        ),
+        CommandSpec(
             path: ["summarize"],
-            summary: "Summarize one meeting with the configured agent. Needs --allow-remote.",
+            summary: "Summarize one meeting with the configured agent. --model and --effort apply once. Needs --allow-remote.",
             positionals: ["meeting"],
+            valueOptions: ["model", "effort"],
             booleanOptions: ["allow-remote"],
             requiresApp: true
         ),
@@ -297,7 +361,7 @@ public enum CommandCatalog {
         CommandSpec(
             path: ["record", "stop"],
             summary: "Stop and save the current recording, then queue transcription.",
-            booleanOptions: ["no-transcribe"],
+            booleanOptions: ["no-transcribe", "wait"],
             requiresApp: true,
             // Saving mixes both sources and runs the silence detector over the whole capture.
             timeout: 900
@@ -331,9 +395,11 @@ public enum CommandCatalog {
     public static func help(command: String? = nil) -> String {
         if let command {
             let group = commands.filter { $0.path.first == command }
-            if let spec = commands.first(where: { $0.name == command }) ?? (group.count == 1 ? group.first : nil) {
+            if group.count <= 1, let spec = commands.first(where: { $0.name == command }) ?? group.first {
                 var lines = [spec.summary, "", spec.usage]
-                if !spec.requiresApp { lines += ["", "Works while Stillnote is closed (reads the library directly)."] }
+                if !spec.requiresApp && spec.path != ["help"] {
+                    lines += ["", "Works while Stillnote is closed when the command interface is enabled."]
+                }
                 return lines.joined(separator: "\n")
             }
             // A group such as `speaker` or `record`: show each subcommand's usage.
@@ -355,13 +421,52 @@ public enum CommandCatalog {
         }
         lines += [
             "",
-            "Every command accepts --json. Commands that change data or record need the app running.",
+            "Use --json for structured replies (mcp uses stdio JSON-RPC). Commands that change data or record need the app running.",
             "Dates accept YYYY-MM-DD or YYYY-MM.",
         ]
         return lines.joined(separator: "\n")
     }
 
     // MARK: - Parsing
+
+    private static func localPath(_ raw: String) throws -> String {
+        guard !raw.isEmpty, !raw.utf8.contains(0) else { throw CLIError.usage("Give a local file path.") }
+        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
+
+    private enum Argument {
+        case positional(String)
+        case option(String, String?)
+    }
+
+    /// Tokenize even an invalid invocation so a parse failure uses the requested stream.
+    /// "--json" consumed as an option value or following "--" is ordinary user data.
+    private static func arguments(_ argv: [String], spec: CommandSpec?) -> [Argument] {
+        let valueOptions = Set((spec?.valueOptions ?? []) + globalValues)
+        var tokens = argv.dropFirst(spec?.path.count ?? 0).makeIterator()
+        var result: [Argument] = []
+        var literal = false
+        while let token = tokens.next() {
+            if literal || !token.hasPrefix("--") {
+                result.append(.positional(token))
+            } else if token == "--" {
+                literal = true
+            } else {
+                let parts = token.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let name = String(parts[0])
+                let value = parts.count == 2 ? String(parts[1]) : (valueOptions.contains(name) ? tokens.next() : nil)
+                result.append(.option(name, value))
+            }
+        }
+        return result
+    }
+
+    public static func requestsJSON(_ argv: [String]) -> Bool {
+        arguments(argv, spec: match(argv)).contains {
+            if case .option("json", nil) = $0 { return true }
+            return false
+        }
+    }
 
     public static func parse(
         _ argv: [String], standardInput: @autoclosure () -> String? = nil
@@ -370,7 +475,6 @@ public enum CommandCatalog {
         guard let spec = match(argv) else {
             throw CLIError.usage("Unknown command '\(first)'. Run 'stillnote help'.")
         }
-        let tokens = Array(argv.dropFirst(spec.path.count))
 
         var positionals: [String] = []
         var values: [String: String] = [:]
@@ -378,41 +482,23 @@ public enum CommandCatalog {
         let valueOptions = Set(spec.valueOptions + globalValues)
         let booleanOptions = Set(spec.booleanOptions + globalBooleans)
 
-        var index = 0
-        var literal = false
-        while index < tokens.count {
-            let token = tokens[index]
-            index += 1
-            if literal || !token.hasPrefix("--") {
-                positionals.append(token)
-                continue
-            }
-            if token == "--" {
-                literal = true
-                continue
-            }
-            let body = String(token.dropFirst(2))
-            let name: String
-            var inline: String?
-            if let separator = body.firstIndex(of: "=") {
-                name = String(body[body.startIndex..<separator])
-                inline = String(body[body.index(after: separator)...])
-            } else {
-                name = body
-            }
-            if valueOptions.contains(name) {
-                if let inline {
-                    values[name] = inline
-                } else {
-                    guard index < tokens.count else { throw CLIError.usage("--\(name) needs a value.") }
-                    values[name] = tokens[index]
-                    index += 1
+        for argument in arguments(argv, spec: spec) {
+            switch argument {
+            case .positional(let value):
+                positionals.append(value)
+            case .option(let name, let value):
+                guard values[name] == nil, !flags.contains(name) else {
+                    throw CLIError.usage("Option '--\(name)' may only be given once.")
                 }
-            } else if booleanOptions.contains(name) {
-                guard inline == nil else { throw CLIError.usage("--\(name) does not take a value.") }
-                flags.insert(name)
-            } else {
-                throw CLIError.usage("Unknown option '--\(name)' for '\(spec.name)'.\n\n\(spec.usage)")
+                if valueOptions.contains(name) {
+                    guard let value else { throw CLIError.usage("--\(name) needs a value.") }
+                    values[name] = value
+                } else if booleanOptions.contains(name) {
+                    guard value == nil else { throw CLIError.usage("--\(name) does not take a value.") }
+                    flags.insert(name)
+                } else {
+                    throw CLIError.usage("Unknown option '--\(name)' for '\(spec.name)'.\n\n\(spec.usage)")
+                }
             }
         }
 
@@ -422,13 +508,13 @@ public enum CommandCatalog {
         flags.remove("help")
         var timeout = spec.timeout
         if let raw = values.removeValue(forKey: "timeout") {
-            guard let parsed = Double(raw), parsed > 0 else {
+            guard let parsed = Double(raw), parsed > 0, parsed.isFinite, parsed < Double(Int.max) else {
                 throw CLIError.usage("--timeout needs a positive number of seconds.")
             }
             timeout = parsed
         }
 
-        if wantsHelp {
+        if wantsHelp && spec.path != ["help"] {
             return CLIInvocation(
                 spec: CommandCatalog.spec(for: ["help"])!,
                 request: CLIRequest(command: ["help"], positionals: [spec.name]),
@@ -443,9 +529,36 @@ public enum CommandCatalog {
             throw CLIError.usage("'\(spec.name)' takes at most \(spec.positionals.count) argument(s).\n\n\(spec.usage)")
         }
 
+        if spec.path == ["mcp"] && wantsJSON { throw CLIError.usage("mcp uses JSON-RPC and does not accept --json.") }
+        // The app's current directory is unrelated to the caller's.
+        if spec.path == ["import"] { positionals[0] = try localPath(positionals[0]) }
+        if spec.path == ["export"], let out = values["out"] { values["out"] = try localPath(out) }
+
+        if spec.path == ["export"], !flags.contains("audio"), values["from"] != nil || values["to"] != nil {
+            throw CLIError.usage("Export time bounds require --audio.")
+        }
+        if spec.path == ["export"], flags.contains("audio") {
+            guard values["format"] == nil, values["out"] != nil, values["from"] != nil, values["to"] != nil else {
+                throw CLIError.usage("Use --audio --from <time> --to <time> --out <file.wav> without --format.")
+            }
+            // Older servers ignore unfamiliar flags. An unsupported format makes them
+            // reject this request before they could write a default Markdown export.
+            values["format"] = "wav"
+        }
+
+        let waitForTranscription = (spec.path == ["transcribe"] || spec.path == ["record", "stop"] || spec.path == ["import"])
+            && flags.remove("wait") != nil
+        if waitForTranscription && flags.contains("no-transcribe") {
+            throw CLIError.usage("Choose either --no-transcribe or --wait.")
+        }
+        let projection = try values.removeValue(forKey: "fields").map {
+            guard wantsJSON else { throw CLIError.usage("--fields requires --json.") }
+            return try FieldProjection($0, command: spec.path)
+        }
+
         // Only the commands that say they read a body pay the cost of draining stdin.
         let readsStandardInput = flags.contains("stdin") || flags.contains("json-stdin")
-        return CLIInvocation(
+        var invocation = CLIInvocation(
             spec: spec,
             request: CLIRequest(
                 command: spec.path, positionals: positionals, values: values, flags: flags,
@@ -454,5 +567,8 @@ public enum CommandCatalog {
             wantsJSON: wantsJSON,
             timeout: timeout
         )
+        invocation.waitForTranscription = waitForTranscription
+        invocation.projection = projection
+        return invocation
     }
 }

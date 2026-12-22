@@ -5,6 +5,9 @@ model weights retain their upstream licenses.
 
 - MOSS native Swift implementation: vanch007/mlx-MOSS-Transcribe-Diarize, Apache-2.0.
   The source revision and local patches are in Vendor/MossTranscribeDiarize/UPSTREAM.md.
+- The CLI links [MCP Swift SDK 1.0.0](https://github.com/modelcontextprotocol/swift-sdk/tree/1.0.0).
+  Its [license](https://github.com/modelcontextprotocol/swift-sdk/blob/1.0.0/LICENSE)
+  covers Apache-2.0 and MIT contributions. See the bundled notices for the SDK and its dependencies.
 - MLX Swift and MLX Swift LM: Apple, MIT.
 - MLX Audio Swift: Blaizzy and contributors, MIT. The worker links its `MLXAudioVAD`
   product for Silero voice activity detection.

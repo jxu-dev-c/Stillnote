@@ -14,7 +14,7 @@ struct CommandLineSettingsPage: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DS.text)
                     SettingsCaption("Stillnote listens on a socket inside your library folder so the bundled stillnote command, and any agent you point at it, can read and correct meetings and start or stop a recording.")
-                    SettingsCaption("Turn this off to refuse every command, including starting a recording.")
+                    SettingsCaption("Turn this off to block control and library reads, including offline reads and MCP tools.")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SettingsSwitch("Allow the stillnote command to control this app", isOn: model.setting(\.cli.enabled))
@@ -39,8 +39,8 @@ struct CommandLineSettingsPage: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                fact(icon: .lock, color: DS.okInk, title: Text("Stays on this Mac"),
-                     caption: "The socket is a file only your macOS account can open. Nothing is sent anywhere and no network port is used.")
+                fact(icon: .lock, color: DS.okInk, title: Text("Local connection"),
+                     caption: "Only your macOS account can use the socket. No network port is opened. A client can share what it reads, so connect only trusted agents.")
                 fact(icon: .arrowOut, color: DS.awayInk,
                      title: Text("Summaries need \(Text("--allow-remote").font(.system(size: 12, design: .monospaced))) on each command"),
                      caption: "A command may come from an agent, so summarize, name, process, and tag auto must consent each time they send meeting text to your provider.")

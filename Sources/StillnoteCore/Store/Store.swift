@@ -131,11 +131,15 @@ public actor Store {
             sqlite3_bind_text(statement, Int32(index + 1), value, Int32(value.utf8.count), transient)
         }
         var rows: [Data] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
             if let text = sqlite3_column_text(statement, 0) {
                 rows.append(Data(String(cString: text).utf8))
             }
+            step = sqlite3_step(statement)
         }
+        // A failed step must never look like a complete result or a missing opt-out.
+        guard step == SQLITE_DONE else { throw StoreError.query(String(cString: sqlite3_errmsg(database))) }
         return rows
     }
 
@@ -294,8 +298,14 @@ public actor Store {
         MeetingSnapshot(meeting: try get(id), item: try libraryItem(id))
     }
 
+    /// For queries that need no transcript, summary, notes or links.
+    func queryMetadata() throws -> [Meeting] {
+        if readOnly, try !hasTable("meeting_library") { return try list() }
+        return try libraryRows().map(\.record)
+    }
+
     public func resolveMeeting(_ reference: String) throws -> Meeting {
-        let record = try MeetingQuery.resolve(reference, in: libraryRows().map(\.record))
+        let record = try MeetingQuery.resolve(reference, in: queryMetadata())
         return try get(record.id)
     }
 
@@ -390,9 +400,11 @@ public actor Store {
     /// Read-modify-write inside the actor so concurrent job progress and user edits
     /// interleave safely without one clobbering the other's fields.
     @discardableResult
-    public func update(_ id: String, _ mutate: (inout Meeting) -> Void) throws -> Meeting {
+    public func update(_ id: String, skipUnchanged: Bool = false, _ mutate: (inout Meeting) throws -> Void) throws -> Meeting {
         var meeting = try get(id)
-        mutate(&meeting)
+        let initial = skipUnchanged ? meeting : nil
+        try mutate(&meeting)
+        if let initial, initial == meeting { return initial }
         meeting.updatedAt = Meeting.now()
         try execute("UPDATE meetings SET data=? WHERE id=?", [try encoded(meeting), id])
         return meeting
@@ -837,6 +849,18 @@ public actor Store {
     }
 
     // MARK: - Settings
+
+    /// Read the persisted preference on every command. Older stores can lack settings.
+    /// Unreadable settings are not evidence that the user enabled command access.
+    func commandSettings() throws -> AppSettings {
+        if readOnly, try !hasTable("settings") { return AppSettings() }
+        guard let row = try documents("SELECT data FROM settings WHERE id=1").first else { return AppSettings() }
+        guard let object = try? JSONSerialization.jsonObject(with: row) as? [String: Any],
+              object["cli"] == nil || (object["cli"] as? [String: Any])?["enabled"] as? Bool != nil else {
+            throw CLIError.unavailable("The command interface preference could not be read.")
+        }
+        return AppSettings.migrating(from: object).settings
+    }
 
     public func settings() throws -> AppSettings {
         guard let row = try documents("SELECT data FROM settings WHERE id=1").first,

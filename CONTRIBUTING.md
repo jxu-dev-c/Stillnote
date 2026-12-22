@@ -11,7 +11,7 @@ Contributions are provided under the MIT license. Third-party code retains its o
 
 ## Source setup
 
-Install full Xcode 26 with Swift 6.2 or newer, select it with `xcode-select`, and install
+Install full Xcode 26 with Swift 6.2.3 or newer, select it with `xcode-select`, and install
 its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). Command Line Tools
 alone cannot build the MLX kernels. Then:
 

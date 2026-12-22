@@ -11,15 +11,30 @@ public enum CommandRunner {
     /// The same code serves both transports: the app calls it with its live store, and the CLI
     /// calls it with a read-only handle when the app is closed.
     public static func read(_ request: CLIRequest, store: Store) async throws -> CLIResponse? {
+        if request.command == ["help"] { return help(request) }
+        // A disabled server leaves no socket. Never mistake that for permission to read the
+        // library directly. Check on each call, including long-lived clients.
+        let settings = try await store.commandSettings()
+        guard settings.cli.enabled else {
+            throw CLIError.unavailable("Stillnote's command interface is switched off in Settings → Command line.")
+        }
         switch request.command {
-        case ["help"]:
-            return help(request)
+        case ["settings", "show"]:
+            return try CommandSettings.show(settings, section: request.value("section"))
+        case ["status"] where store.readOnly:
+            return try offlineStatus(paths: store.paths, meetings: try await store.queryMetadata().count)
         case ["list"]:
             return try await list(request, store: store)
         case ["show"]:
             return try await show(request, store: store)
         case ["search"]:
             return try await search(request, store: store)
+        case ["stats"]:
+            return try await stats(request, store: store)
+        case ["speaker", "talk-time"]:
+            return try await talkTime(request, store: store)
+        case ["actions", "list"]:
+            return try await actions(request, store: store)
         case ["export"]:
             return try await export(request, store: store)
         case ["summary", "show"]:
@@ -46,10 +61,13 @@ public enum CommandRunner {
         let commands = requested.flatMap { name in
             CommandCatalog.commands.filter { $0.name == name || $0.path.first == name }
         } ?? CommandCatalog.commands
+        if let requested, commands.isEmpty {
+            return CLIError.usage("Unknown help topic '\(requested)'. Run 'stillnote help'.").response
+        }
         return CLIResponse(
             code: .ok,
             message: CommandCatalog.help(command: requested),
-            payload: try? CLIJSON(HelpPayload(commands: commands.isEmpty ? CommandCatalog.commands : commands))
+            payload: try? CLIJSON(HelpPayload(commands: commands))
         )
     }
 
@@ -57,6 +75,12 @@ public enum CommandRunner {
         var filter = MeetingFilter()
         if let since = request.value("since") { filter.since = try MeetingQuery.range(since).start }
         if let until = request.value("until") { filter.until = try MeetingQuery.range(until).end }
+        if let raw = request.value("updated-since") {
+            guard let instant = MeetingQuery.instant(raw) else {
+                throw CLIError.usage("--updated-since needs an ISO-8601 instant with a timezone, e.g. 2026-09-08T12:00:00Z.")
+            }
+            filter.updatedSince = instant
+        }
         if let raw = request.value("status") {
             guard let status = MeetingStatus(rawValue: raw.lowercased()) else {
                 let known = ["ready", "transcribing", "transcribed", "summarizing", "complete", "error"]
@@ -72,13 +96,25 @@ public enum CommandRunner {
         return filter
     }
 
-    static func list(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
+    /// A limit on these commands counts rows *after* matching. Other commands such as
+    /// process --all retain their own selection semantics.
+    static func selection(_ request: CLIRequest, defaultLimit: Int) throws -> (MeetingFilter, Int) {
         var filter = try filter(request)
-        if filter.limit == nil { filter.limit = 50 }
+        guard !request.has("all") || filter.limit == nil else {
+            throw CLIError.usage("Choose either --all or --limit.")
+        }
+        let limit = request.has("all") ? Int.max : filter.limit ?? defaultLimit
+        filter.limit = nil
+        return (filter, limit)
+    }
+
+    static func list(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
+        var (filter, limit) = try selection(request, defaultLimit: 50)
         let tags = try await store.tags()
         if let reference = request.value("tag") { filter.tagID = try TagQuery.resolve(reference, in: tags).id }
         let meetings = MeetingQuery.filter(try await store.list(), filter)
-        let digests = meetings.map { MeetingDigest($0, tags: tags) }
+        let page = try MeetingPage(meetings, request: request, limit: limit)
+        let digests = page.rows.map { MeetingDigest($0, tags: tags) }
         var lines: [String]
         if digests.isEmpty {
             lines = ["No meetings match."]
@@ -92,24 +128,25 @@ public enum CommandRunner {
                     + (digest.tags.isEmpty ? "" : "  #" + digest.tags.joined(separator: " #"))
             }
             lines.append("")
-            lines.append("\(digests.count) meeting(s).")
         }
-        return try .success(lines.joined(separator: "\n"), ListPayload(digests))
+        lines.append("Showing \(digests.count) of \(meetings.count) meeting(s).")
+        if let cursor = page.next { lines.append("Continue with --cursor \(cursor)") }
+        let payload = ListPayload(digests, total: meetings.count, nextCursor: page.next)
+        return try .success(lines.joined(separator: "\n"), payload)
     }
 
     static func meeting(_ request: CLIRequest, store: Store) async throws -> Meeting {
         guard let reference = request.positionals.first else {
             throw CLIError.usage("Name a meeting, or use 'latest'.")
         }
-        return try MeetingQuery.resolve(reference, in: try await store.list())
+        return try await store.resolveMeeting(reference)
     }
 
     static func show(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
-        let payload = MeetingPayload(
-            meeting, includeSegments: request.has("segments"), speakerFilter: request.value("speaker"),
-            tags: try await store.tags()
-        )
+        var payload = MeetingPayload(meeting, tags: try await store.tags())
+        if request.has("paths") { payload.paths = mediaPaths(meeting, paths: store.paths) }
+        try payload.selectSegments(request, in: meeting)
         return try .success(render(payload), payload)
     }
 
@@ -129,7 +166,11 @@ public enum CommandRunner {
                     + "\(Formatting.duration(cleanup.tail)) tail"
             )
         }
-        if let summary = payload.summary {
+        if let files = payload.paths {
+            lines += files.map { "\($0.kind): \($0.path)" + ($0.exists ? "" : " (missing)") }
+        }
+        if let summary = payload.summary?.value {
+            if payload.summary?.stale == true { lines.append(staleWarning) }
             lines += ["", "Summary (\(summary.provider), \(summary.model)):", summary.overview]
             if !summary.keyPoints.isEmpty {
                 lines += ["", "Key points:"] + summary.keyPoints.map { "  - \($0)" }
@@ -139,7 +180,7 @@ public enum CommandRunner {
             }
             if !summary.actionItems.isEmpty {
                 lines += ["", "Action items:"] + summary.actionItems.map { item in
-                    var text = "  - \(item.text)"
+                    var text = "  [\(item.completed == true ? "x" : " ")] \(item.text)"
                     if let owner = item.owner { text += " (owner: \(owner))" }
                     if let due = item.due { text += " (due: \(due))" }
                     return text
@@ -156,21 +197,25 @@ public enum CommandRunner {
         }
         if let segments = payload.segments {
             lines += ["", "Transcript:"]
-            lines += segments.map { "[\(Formatting.timestamp($0.start))] \($0.speakerName): \($0.text)" }
+            lines += segments.map { "[\(Formatting.timestamp($0.start))] [\($0.id)] \($0.speakerName): \($0.text)" }
             if segments.isEmpty { lines.append("  (nothing matched)") }
+            if let offset = payload.nextOffset {
+                lines.append("More transcript available. Continue with the same filters and --offset \(offset).")
+            }
         }
         return lines.joined(separator: "\n")
     }
 
     static func search(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         guard let query = request.positionals.first else { throw CLIError.usage("Give something to search for.") }
-        var filter = try filter(request)
-        if filter.limit == nil { filter.limit = 20 }
+        let (filter, limit) = try selection(request, defaultLimit: 20)
         let context = try request.integer("context") ?? 80
-        let results = try MeetingQuery.search(
+        let matched = try MeetingQuery.search(
             try await store.list(), query: query, fields: try MeetingQuery.fields(request.value("in")),
             filter: filter, context: context
         )
+        let page = try MeetingPage(matched, request: request, limit: limit)
+        let results = Array(page.rows)
         var lines: [String]
         if results.isEmpty {
             lines = ["Nothing matched '\(query)'."]
@@ -182,18 +227,25 @@ public enum CommandRunner {
                 for hit in result.hits.prefix(8) {
                     let where_ = hit.start.map { "[\(Formatting.timestamp($0))]" } ?? "[\(hit.field.rawValue)]"
                     let who = hit.speaker.map { "\($0): " } ?? ""
-                    lines.append("  \(where_) \(who)\(hit.snippet)")
+                    let segment = hit.segmentID.map { " [\($0)]" } ?? ""
+                    lines.append("  \(where_)\(segment) \(who)\(hit.snippet)")
                 }
                 if result.hits.count > 8 { lines.append("  … \(result.hits.count - 8) more in this meeting") }
                 lines.append("")
             }
-            lines.append("\(results.count) meeting(s) matched.")
         }
-        return try .success(lines.joined(separator: "\n"), SearchPayload(query: query, results: results))
+        lines.append("Showing \(results.count) of \(matched.count) matching meeting(s).")
+        if let cursor = page.next { lines.append("Continue with --cursor \(cursor)") }
+        let payload = SearchPayload(query: query, results: results, total: matched.count, nextCursor: page.next)
+        return try .success(lines.joined(separator: "\n"), payload)
     }
 
     static func export(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
+        if request.has("audio") { return try exportAudio(request, meeting: meeting, paths: store.paths) }
+        guard request.value("from") == nil, request.value("to") == nil else {
+            throw CLIError.usage("Export time bounds require --audio.")
+        }
         let raw = request.value("format") ?? ExportFormat.markdown.rawValue
         guard let format = ExportFormat(rawValue: raw.lowercased()) else {
             let known = ExportFormat.allCases.map(\.rawValue).joined(separator: ", ")
@@ -222,15 +274,9 @@ public enum CommandRunner {
 
     static func summaryShow(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
         let meeting = try await meeting(request, store: store)
-        guard let summary = meeting.summary else {
-            return CLIResponse(
-                code: .ok, message: "\(meeting.title) has no summary yet.",
-                payload: try CLIJSON(MeetingPayload(meeting, includeSegments: false))
-            )
-        }
-        var payload = MeetingPayload(meeting, includeSegments: false)
-        payload.summary = summary
-        return try .success(render(payload), payload)
+        let payload = MeetingPayload(meeting, tags: try await store.tags())
+        let message = meeting.summary == nil ? "\(meeting.title) has no summary yet." : render(payload)
+        return try .success(message, payload)
     }
 
     static func notesShow(_ request: CLIRequest, store: Store) async throws -> CLIResponse {
@@ -466,8 +512,13 @@ public enum CommandRunner {
         return CLIResponse(code: .ok, message: lines.joined(separator: "\n"), payload: try CLIJSON(payload))
     }
 
-    public static func meetingResponse(_ message: String, _ meeting: Meeting, tags: [MeetingTag] = []) throws -> CLIResponse {
-        try .success(message, MeetingPayload(meeting, includeSegments: false, tags: tags))
+    static let staleWarning = "Notes or links changed since this summary was made."
+
+    public static func meetingResponse(_ message: String, _ meeting: Meeting, tags: [MeetingTag] = [],
+                                       queuedSummary: QueuedSummary? = nil) throws -> CLIResponse {
+        var payload = MeetingPayload(meeting, tags: tags)
+        payload.queuedSummary = queuedSummary
+        return try .success(payload.summary?.stale == true ? message + "\n" + staleWarning : message, payload)
     }
 
     public static func processResponse(_ payload: ProcessPayload) throws -> CLIResponse {

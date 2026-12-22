@@ -342,7 +342,10 @@ private struct LinksSection: View {
     }
 
     private func remove(_ link: ContextLink) {
-        Task { await model.edit(meeting.id) { $0.contextLinks.removeAll { $0.url == link.url } } }
+        Task {
+            do { try await model.removeLink(meeting.id, address: link.url) }
+            catch { model.report(error) }
+        }
     }
 }
 
@@ -503,21 +506,9 @@ struct LinkEditor: View {
     }
 
     private func save() async {
-        let others = meeting.contextLinks.filter { $0.url != existing?.url }
+        saving = true
         do {
-            let url = try Validation.contextLinkURL(address, existing: others)
-            saving = true
-            var title = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A blank label borrows the page's own title; a failed lookup never blocks saving.
-            if title.isEmpty { title = await LinkMetadata.pageTitle(url) }
-            let link = ContextLink(url: url, title: String(title.prefix(Validation.maxLinkTitleLength)))
-            await model.edit(meeting.id) { meeting in
-                if let existing, let index = meeting.contextLinks.firstIndex(where: { $0.url == existing.url }) {
-                    meeting.contextLinks[index] = link
-                } else {
-                    meeting.contextLinks.append(link)
-                }
-            }
+            try await model.saveLink(meeting, address: address, title: label, replacing: existing)
             dismiss()
         } catch {
             saving = false

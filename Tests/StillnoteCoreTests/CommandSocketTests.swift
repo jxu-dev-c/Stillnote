@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import StillnoteCore
 
@@ -31,6 +32,105 @@ private func serve(
 }
 
 @Suite struct CommandSocketTests {
+    private func stalledClient(_ path: String) throws -> Int32 {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        try CommandSocket.withAddress(path) { address, length in
+            try #require(Darwin.connect(fd, address, length) == 0)
+        }
+        return fd
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(condition())
+    }
+
+    @Test func stalledPeersAndSlowHandlersDoNotBlockReadsAndShutdownDrainsClients() async throws {
+        let path = socketPath()
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let service = try CommandService(path: path, maximumConnections: 3) { request in
+            if request.command == ["name"] {
+                entered.withLock { $0 = true }
+                try? await Task.sleep(for: .seconds(60))
+            }
+            return CLIResponse(message: request.command.joined(separator: " "))
+        }
+        defer { service.stop() }
+        let stalled = try stalledClient(path)
+        defer { Darwin.close(stalled) }
+        let slow = Task.detached {
+            try? CommandClient.send(CLIRequest(command: ["name"]), to: path, timeout: 5)
+        }
+        try await waitUntil { service.activeConnections == 2 }
+        try await waitUntil { entered.withLock { $0 } }
+        for command in [["status"], ["list"], ["record", "status"]] {
+            let reply = try await Task.detached {
+                try CommandClient.send(CLIRequest(command: command), to: path, timeout: 2)
+            }.value
+            #expect(reply.message == command.joined(separator: " "))
+        }
+        let third = try stalledClient(path)
+        let waiting = try stalledClient(path)
+        defer { Darwin.close(waiting) }
+        try await waitUntil { service.activeConnections == 3 }
+        Darwin.close(third)
+        let request = try JSONEncoder().encode(CLIRequest(command: ["status"])) + Data([10])
+        CommandSocket.disableSigPipe(waiting)
+        try #require(request.withUnsafeBytes { Darwin.write(waiting, $0.baseAddress!, $0.count) } == request.count)
+        CommandSocket.setTimeout(waiting, 2)
+        var byte: UInt8 = 0
+        #expect(Darwin.read(waiting, &byte, 1) == 1)
+        try await waitUntil { service.activeConnections == 2 }
+        service.stop()
+        try await waitUntil { service.activeConnections == 0 }
+        #expect(await slow.value == nil)
+        #expect(!CommandSocket.isListening(at: path))
+        let replacement = try CommandListener(path: path)
+        replacement.close()
+    }
+
+    @Test func stoppingDuringAcceptOrAtCapacityReleasesTheSocket() async throws {
+        let path = socketPath()
+        for index in 0..<20 {
+            let service = try CommandService(path: path, maximumConnections: 1) { _ in
+                CLIResponse(message: "ok")
+            }
+            let fd = try stalledClient(path)
+            if index.isMultiple(of: 2) { try await waitUntil { service.activeConnections == 1 } }
+            service.stop()
+            Darwin.close(fd)
+            try await waitUntil { service.activeConnections == 0 }
+        }
+        let listener = try CommandListener(path: path)
+        listener.close()
+    }
+
+    @Test func oversizedRepliesFailEvenWhenNewlineArrivesInTheSameRead() throws {
+        let path = socketPath()
+        let listener = try CommandListener(path: path)
+        defer { listener.close() }
+        Thread.detachNewThread {
+            guard let connection = listener.accept() else { return }
+            defer { connection.close() }
+            _ = try? connection.readLine()
+            try? connection.write(response: CLIResponse(message: String(repeating: "x", count: CommandSocket.maximumLineBytes)))
+        }
+        let reply = try CommandClient.send(CLIRequest(command: ["list"], flags: ["all"]), to: path, timeout: 10)
+        #expect(reply.code == .failed && reply.payload == nil)
+        #expect(reply.message.contains("8 MiB"))
+
+        var descriptors: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        let reader = CommandConnection(descriptor: descriptors[0], timeout: 1)
+        let writer = CommandConnection(descriptor: descriptors[1], timeout: 1)
+        try writer.write(line: "1234")
+        try writer.write(line: "12345")
+        #expect(try reader.readLine(limit: 4) == "1234")
+        #expect(throws: CLIError.self) { try reader.readLine(limit: 4) }
+    }
+
     @Test func roundTripsARequestAndItsResponse() throws {
         let path = socketPath()
         let listener = try CommandListener(path: path)

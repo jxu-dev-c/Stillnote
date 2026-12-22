@@ -94,14 +94,11 @@ struct ImportSheet: View {
         // A file chosen through the panel is security-scoped; the copy happens inside.
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let meeting = await model.importRecording(
-            from: url, title: title,
-            language: language, speakerCount: speakerCount
-        ) else { return }
-        selection = meeting.id
-        dismiss()
-        if model.speech.ready {
-            await model.transcribe(meeting.id)
-        }
+        do {
+            let saved = try await model.importRecording(from: url, title: title, language: language,
+                                                        speakerCount: speakerCount)
+            selection = saved.meeting.id
+            dismiss()
+        } catch { model.report(error) }
     }
 }
