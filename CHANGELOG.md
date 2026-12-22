@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0
+
+- Page through meetings and search results from the CLI, read transcript time ranges, and
+  report meeting counts and speaker time across the library.
+- List and update action items, edit titles and links, and export a selected audio range as WAV.
+- Import local media, wait for or cancel transcription jobs, and override the summary model
+  and effort for a single request. Read commands stay responsive while a write is in progress.
+- Add six read-only tools for trusted MCP clients with `stillnote mcp`. Offline reads now
+  respect the app's command-line access setting.
+
 ## 0.18.0
 
 - Guide new users through recording permissions, the local speech model, and optional summaries.
